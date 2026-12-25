@@ -204,6 +204,10 @@ export async function run(GAME = null) {
     Object.assign(st, keep); st.contact.strength = 0; step(600);
     const g = C.gauges; ok('gauges are finite', Array.from(g).every(Number.isFinite), 'finite', Array.from(g).map((v) => +v.toFixed(2)).join(' '));
     Object.assign(st.contact, keep.contact);
+
+    // The Listener carries the ship off after the cabin has had its update.
+    ship.position.x += 1.5; GAME.loop.render(1); const left = C.object3D.position.distanceTo(ship.position); ship.position.x -= 1.5; C.seat(ship);
+    ok('the cabin is drawn where the ship is', left < 1e-6, 'nowhere else, whatever moved it', f3(left));
   }
   return { pass: results.filter((r) => r.ok).length, fail: results.filter((r) => !r.ok), results };
 }

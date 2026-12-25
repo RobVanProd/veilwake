@@ -611,6 +611,7 @@ function render() {
            Math.max(1, Math.round(canvas.clientHeight * dpr)));
   }
   clouds.pipeline.setShip(ship.position, ship.orientation);
+  cockpit.seat(ship);
   clouds.renderFrame(renderer, scene, camera);
 }
 

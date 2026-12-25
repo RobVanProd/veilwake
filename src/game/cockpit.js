@@ -269,6 +269,14 @@ export class Cockpit {
   /** The thing to add to the pipeline's overlay scene. */
   get object3D() { return this.group; }
 
+  /**
+   * Put the cabin where the ship is. Again at every draw, and not only from
+   * `update`: things that happen later in a step can move the ship, and being
+   * carried off in a pair of jaws at a hundred metres a second left the cabin a
+   * metre behind the pilot's face, which is the wrong side of the glass.
+   */
+  seat(ship) { this.group.position.copy(ship.position); this.group.quaternion.copy(ship.orientation); }
+
   // --- per step -----------------------------------------------------------------
 
   /**
@@ -278,7 +286,7 @@ export class Cockpit {
   update(dt, ship, camera, lights) {
     const u = this.u, c = this.cfg, st = this.state;
     this._t += dt; u.uTime.value = this._t % 4096;
-    this.group.position.copy(ship.position); this.group.quaternion.copy(ship.orientation);
+    this.seat(ship);
     this._invQ.copy(ship.orientation).invert();
 
     const sky = this.clouds && this.clouds.sky, L3 = sky && sky.lights;
