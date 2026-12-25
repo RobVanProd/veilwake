@@ -346,9 +346,9 @@ void main() {
 ${surface}
   // Detail can lean a normal past the horizon, where it would reflect the sky at
   // full strength. Bring it back to grazing.
-  float facing = dot(s.N, s.V); if (facing < 0.06) s.N = normalize(s.N + s.V * (0.06 - facing));
-  vec3 c = uDebug == 0 ? sk_light(s) : uDebug == 1 ? vec3(0.0) : uDebug == 2 ? s.N * 0.5 + 0.5 : vec3(s.ao);
-  fragColor = vec4(min(c, vec3(60.0)), 1.0);
+  float facing_ = dot(s.N, s.V); if (facing_ < 0.06) s.N = normalize(s.N + s.V * (0.06 - facing_));
+  vec3 lit_ = uDebug == 0 ? sk_light(s) : uDebug == 1 ? vec3(0.0) : uDebug == 2 ? s.N * 0.5 + 0.5 : vec3(s.ao);
+  fragColor = vec4(min(lit_, vec3(60.0)), 1.0);
 }`,
     ...rest,
   });
