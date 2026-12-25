@@ -50,6 +50,7 @@ export function fly(setup) {
   const input = { held: (k) => keys.has(k), wasPressed: () => false, endFrame() {} };
   const controls = new Controls(input, null, pad);
   controls.useMouse = false;                 // the pointer is not under test
+  controls.touch = { active: false, x: 0, y: 0, boost: false };
 
   const ship = new Flight();
   ship.input.throttle = 0.6;
@@ -60,7 +61,7 @@ export function fly(setup) {
   const right0 = ship.right.clone();
   const up0 = ship.up.clone();
 
-  setup(keys, pad);
+  setup(keys, pad, controls);
   for (let i = 0; i < HOLD; i++) { controls.update(DT).applyTo(ship); ship.step(DT); }
 
   const f = ship.forward;
@@ -106,6 +107,14 @@ export const CASES = [
   ['S pitches up',       (k) => k.add('KeyS'),          'nose', 'up'],
   ['stick forward pitches up',  (k, p) => { p.axes.ly = -0.9; }, 'nose', 'up'],
   ['stick back pitches down',   (k, p) => { p.axes.ly = 0.9; },  'nose', 'down'],
+
+  // --- a thumb -------------------------------------------------------------
+  // y is down the glass, as the browser has it.
+  ['thumb right yaws right', (k, p, c) => { Object.assign(c.touch, { active: true, x: 0.9 }); },  'turn', 'right'],
+  ['thumb left yaws left',   (k, p, c) => { Object.assign(c.touch, { active: true, x: -0.9 }); }, 'turn', 'left'],
+  ['thumb up pitches up',    (k, p, c) => { Object.assign(c.touch, { active: true, y: -0.9 }); }, 'nose', 'up'],
+  ['thumb down pitches down', (k, p, c) => { Object.assign(c.touch, { active: true, y: 0.9 }); }, 'nose', 'down'],
+  ['a tap on the glass does not steer for ever', (k, p, c) => { c.useMouse = true; c.pointer = { x: 0.9, y: 0.9, isTouch: true }; }, 'turn', 'none'],
 ];
 
 /** Run every case. Returns { pass, fail, results }. */

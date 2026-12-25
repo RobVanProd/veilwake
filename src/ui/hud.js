@@ -136,6 +136,9 @@ const HUD_CSS = `
    and the legend has to survive the worst frame rather than the average one. */
 .vw-hud-keys span { color: var(--vw-blue); }
 
+/* The thumb has that corner. */
+.vw-hud.touch .vw-hud-keys { bottom: auto; top: max(14px, env(safe-area-inset-top)); font-size: 10px; }
+
 @media (prefers-reduced-motion: reduce) {
   .vw-hud { transition-duration: 1ms; }
 }
@@ -177,7 +180,22 @@ const LEGEND = {
     ['L3', 'cut engines'],
     ['start', 'pause'],
   ],
+  // The switches say what they are. This is only what does not.
+  touch: [
+    ['left thumb', 'steer'],
+    ['power', 'slide, and it stays'],
+    ['boost', 'hold: fast, and loud'],
+    ['cut engines', 'when it is listening'],
+  ],
 };
+
+/** The script names a key after a dash: "CUT ENGINES — Z". Say it for whatever is
+ *  in the player's hands; on glass the button has the words on it already. */
+const SAID = { gamepad: { Z: 'L3', G: 'RB' }, touch: {} };
+export function promptFor(text, device) {
+  const said = SAID[device];
+  return said ? text.replace(/ — ([A-Z])$/, (_, k) => (said[k] ? ` — ${said[k]}` : '')) : text;
+}
 
 export class Hud {
   /**
@@ -259,6 +277,7 @@ export class Hud {
   _setDevice(device) {
     const rows = LEGEND[device] || LEGEND.keyboard;
     this._device = device;
+    this.el.classList.toggle('touch', device === 'touch');
     this.keys.replaceChildren();
     for (const [key, label] of rows) {
       const b = document.createElement('b');

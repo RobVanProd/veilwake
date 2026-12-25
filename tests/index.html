@@ -85,6 +85,7 @@ const HEADLESS = [
   ['./lights.test.js', 'light registry', 'packing, culling and the shadow budget'],
   ['./camera.test.js', 'the pilot\'s head', 'it stays in the cabin and it comes back round'],
   ['./quality.test.js', 'picture quality', 'a slow machine gets a way down, and nobody else does'],
+  ['./phone.test.js', 'on a phone', 'two thumbs, and what happens when the graphics go'],
   ['./strike.test.js', 'being attacked', 'every attack is announced, and every answer to it works'],
   ['./creature.test.js', 'creature contract', 'transmission, attention and the state machine'],
   ['./lantern.test.js', 'the Lantern', 'the dimming, and why it is not a timer'],
@@ -132,10 +133,14 @@ try {
   const corridor = await import(`./corridor.test.js?v=${v}`);
   render('corridor carving', corridor.run(GAME), 'the tube the Listener leaves behind');
 
-  // Last, because it plays three whole games and leaves the sim wherever the
+  // After the rest, because it plays three whole games and leaves the sim wherever the
   // final run ended. Anything after it would be measuring a used world.
   const slice = await import(`./slice.test.js?v=${v}`);
   render('the vertical slice', slice.run(GAME), 'three players, three endings, no dead ends');
+
+  // Later still: this one takes the graphics card away from the page.
+  const phone = await import(`./phone.test.js?v=${v}`);
+  render('losing the graphics', await phone.runLive(GAME), 'taken away in flight, given back, and the same picture after');
 } catch (e) {
   const h = document.createElement('h2');
   h.className = 'bad';

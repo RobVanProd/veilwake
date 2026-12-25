@@ -140,6 +140,7 @@ export class Cockpit {
     this._invQ = new THREE.Quaternion(); this._q = new THREE.Quaternion(); this._v = new THREE.Vector3(); this._m = new THREE.Matrix4(); this._z = new THREE.Vector3(0, 0, 1);
     this._thr = 0; this._tog = new Float32Array(3).fill(-1); this._sag = 0; this._swing = 0; this._swingV = 0; this._power = 1; this._alarm = 0; this._t = 0; this._cutAt = -99; this._numAt = -1; this._sayAt = -9; this._red = new THREE.Vector3(1, 0.045, 0.016);
     this._parts();
+    this.lite = false; this._aniso = [this.detail.anisotropy, this.atlas.anisotropy];
 
     /** Resolves when the baked light is in, or has failed to load. The cabin is
      *  drawable before that with a rough stand-in. */
@@ -218,7 +219,7 @@ export class Cockpit {
   _meshes() {
     const mat = (vertexShader, fragmentShader, o = {}) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms: this.u, toneMapped: false, ...o });
     const { surf, inst, glass } = this.model;
-    this.surfMat = mat(SURF_VERT, SURF_FRAG); this.instMat = mat(SURF_VERT, SURF_FRAG, { defines: { INST: 1 } });
+    this.surfMat = mat(SURF_VERT, SURF_FRAG, { defines: {} }); this.instMat = mat(SURF_VERT, SURF_FRAG, { defines: { INST: 1 } });
     this.glassMat = mat(GLASS_VERT, GLASS_FRAG, { transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
     this.surf = new THREE.Mesh(this._geometry(surf), this.surfMat);
     this.inst = new THREE.Mesh(this._geometry(inst), this.instMat);
@@ -468,6 +469,24 @@ export class Cockpit {
 
   /** Kept for callers: the interior reads the sky live and has no palette. */
   syncPalette() { return this; }
+
+  /**
+   * The cheap version of the cabin's light, for machines the full one is too much
+   * for. The baked light and everything that moves are the same; what goes is the
+   * soft edge of the shadows, the separate reflection in varnish and water, the
+   * highlights of the small side lamps, and most of the texture filtering.
+   */
+  setLite(on) {
+    if (this.lite === !!on) return this;
+    this.lite = !!on;
+    for (const m of [this.surfMat, this.instMat]) { if (on) m.defines.LITE = 1; else delete m.defines.LITE; m.needsUpdate = true; }
+    for (const [t, full] of [[this.detail, this._aniso[0]], [this.atlas, this._aniso[1]]]) { const a = on ? Math.min(2, full) : full; if (t.anisotropy !== a) { t.anisotropy = a; t.needsUpdate = true; } }
+    return this;
+  }
+
+  /** The graphics were taken away and given back: nothing that was only ever on
+   *  the card is there any more. */
+  relight() { this._drawnPose.fill(9); return this; }
 
   /**
    * Compile up front. The scene must be the one this is drawn in and a target

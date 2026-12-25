@@ -31,7 +31,7 @@ import { Captions } from './ui/caption.js';
 import { AudioEngine } from './audio/engine.js';
 import { createAudio } from './audio/soundtrack.js';
 import { Menus } from './ui/menu.js';
-import { Hud } from './ui/hud.js';
+import { Hud, promptFor } from './ui/hud.js';
 import { CreatureRenderer } from './render/creatures.js';
 import { ListenerView } from './render/bodies/listener.view.js';
 import { LanternView } from './render/bodies/lantern.view.js';
@@ -43,6 +43,9 @@ import { Controls } from './game/controls.js';
 import { Input } from './core/input.js';
 import { Pointer } from './core/pointer.js';
 import { Gamepad } from './core/gamepad.js';
+import { HANDHELD } from './core/device.js';
+import { Lifeline, rememberedCeiling } from './ui/lifeline.js';
+import { Touch } from './ui/touch.js';
 
 const canvas = document.getElementById('gl');
 const diagEl = document.getElementById('diag');
@@ -60,7 +63,8 @@ const renderer = new THREE.WebGLRenderer({
   stencil: false,
   powerPreference: 'high-performance',
   // Captures must be able to read the buffer back after the draw has completed.
-  preserveDrawingBuffer: true,
+  // On a phone it is a copy of the whole screen every frame, and nobody captures.
+  preserveDrawingBuffer: !HANDHELD,
 });
 
 renderer.setClearColor(0x05070b, 1);
@@ -91,7 +95,10 @@ const rng = new Rng(seedFrom('veilwake:phase0'));
 const clouds = new CloudSystem({ renderer, seed: 'veilwake', quality: 'high' });
 // `?quality=high` pins it, for measuring: the tests judge a picture, and a slow
 // machine must not be handed a different one half way through.
-const quality = new Quality({ clouds, pinned: new URLSearchParams(location.search).get('quality') });
+const quality = new Quality({
+  clouds, pinned: new URLSearchParams(location.search).get('quality'),
+  start: HANDHELD ? 'low' : 'high', ceiling: rememberedCeiling(),
+});
 
 // The ship's own lights.
 //
@@ -303,7 +310,7 @@ creatureCtx.decoys = encounter.decoys;
 const director = new Director({
   clouds, creatures, signature, systems, ship, controls, encounter, creatureCtx, rng: () => rng.float(),
 });
-director.onCaption = (t) => captions.say(t);
+director.onCaption = (t) => captions.say(promptFor(t, controls.lastDevice));
 let endingShown = false;
 captions.onRetry = () => {
   endingShown = false;
@@ -614,6 +621,7 @@ function render() {
     sizeTo(Math.max(1, Math.round(canvas.clientWidth * dpr)),
            Math.max(1, Math.round(canvas.clientHeight * dpr)));
   }
+  cockpit.setLite(clouds.preset.lite);
   clouds.pipeline.setShip(ship.position, ship.orientation);
   cockpit.seat(ship);
   clouds.renderFrame(renderer, scene, camera);
@@ -628,12 +636,28 @@ const loop = new Loop({ hz: 120, update, render });
 // straight into flight with no way out of it, and the seven comfort options in
 // camera.js were all implemented and all unreachable.
 const hud = new Hud({ controls, loop });
+const touch = new Touch({ controls, handheld: HANDHELD, onPause: () => menus.pause(), isFlying: () => !menus.active && !encounter.dead,
+  sense: () => ({ shock: encounter.shock, buoys: encounter.buoys, energy: ship.energy / 100 }) });
 const menus = new Menus({
   loop, pad, input, shipCam, controls, hud,
   onRestart: () => { endingShown = false; captions.hideEnding(); director.restart(); },
   onAudio: (bus, value) => audioEngine.setVolume(bus, value),
   onQuality: (index) => quality.choose(index),
+  onStart: () => touch.goFullscreen(),
+  touch,
 });
+
+// Asked now, because a card that has gone will not say.
+const gl0 = renderer.getContext(), gpuInfo = gl0.getExtension('WEBGL_debug_renderer_info');
+const gpuName = String(gl0.getParameter(gpuInfo ? gpuInfo.UNMASKED_RENDERER_WEBGL : gl0.RENDERER));
+const lifeline = new Lifeline({
+  canvas, loop, quality,
+  // A level chosen by hand would be chosen again on the next visit, and lost again.
+  onLost: () => menus.forgetQuality(),
+  onRestored() { clouds.forget(); cockpit.relight(); views.forget(); },
+  describe: () => gpuName,
+});
+if (HANDHELD && !new URLSearchParams(location.search).has('diag')) diagEl.classList.add('hidden');
 
 // ---------------------------------------------------------------------------
 // Diagnostics
@@ -665,7 +689,7 @@ globalThis.GAME = {
   /** The light registry, so a capture can inspect what was actually lit. */
   lights: clouds.lights,
   cockpit, shipWake, systems, signature, creatures, director, encounter, strikeAudio, creatureCtx, captions, views,
-  audio, audioEngine, hud, menus, quality,
+  audio, audioEngine, hud, menus, quality, touch, lifeline,
   /** Where the ship was `ageSec` ago — the sound source, not the ship. */
   shipPositionAt,
   stats: () => loop.perf.stats(),
@@ -691,6 +715,7 @@ globalThis.GAME = {
     const wasRunning = loop.running;
     loop.stop();
     if (at !== null) this.seek(at);
+    const shown = !diagEl.classList.contains('hidden');
     if (!ui) diagEl.classList.add('hidden');
     forcedSize = [width, height];
     render();
@@ -699,7 +724,7 @@ globalThis.GAME = {
     renderer.getContext().finish();
     const dataUrl = canvas.toDataURL('image/png');
     forcedSize = null;
-    if (!ui) diagEl.classList.remove('hidden');
+    if (!ui && shown) diagEl.classList.remove('hidden');
     const res = await fetch(`/__evidence/${encodeURIComponent(name)}`, { method: 'POST', body: dataUrl });
     const out = await res.json();
     if (wasRunning) loop.start();
@@ -747,6 +772,7 @@ globalThis.GAME = {
 // Compile the cockpit's shaders before the clock starts. A first-frame compile
 // is a hitch the perf budget would report as a real one, and it would land on
 // the opening shot.
+cockpit.setLite(clouds.preset.lite);
 cockpit.warmup(renderer, clouds.pipeline.overlay, camera);
 
 loop.start();

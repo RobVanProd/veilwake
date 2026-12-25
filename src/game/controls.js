@@ -45,6 +45,8 @@ export class Controls {
     this.input = input;
     this.pointer = pointer;
     this.pad = pad;
+    /** Two thumbs, when there are any. Written by ui/touch.js. */
+    this.touch = null;
 
     /** Which device last moved. Drives which prompts the interface shows. */
     this.lastDevice = 'keyboard';
@@ -115,11 +117,24 @@ export class Controls {
     // Mouse steers as a displacement from centre rather than as a rate, so the
     // stick returns when the hand does. A rate-based mouse in a ship with
     // rotational inertia compounds into an uncontrollable spin.
-    if (this.useMouse && this.pointer) {
+    // Not a finger's: a mouse always has a position, and a finger that has been
+    // lifted has none, so the last place somebody tapped would steer for ever.
+    if (this.useMouse && this.pointer && !this.pointer.isTouch) {
       const mx = clamp(this.pointer.x * this.mouseSensitivity, -1, 1);
       const my = clamp(this.pointer.y * this.mouseSensitivity, -1, 1);
       if (Math.abs(mx) > 0.02) wantYaw = clamp(wantYaw - mx, -1, 1);
       if (Math.abs(my) > 0.02) wantPitch = clamp(wantPitch + my, -1, 1);
+    }
+
+    // --- thumbs -----------------------------------------------------------
+    //
+    // The same sense as the pad's stick, pitch and all, and for the same reason:
+    // it is a stick under a thumb.
+    const th = this.touch;
+    if (th && th.active) {
+      wantYaw = clamp(wantYaw - th.x * this.padSensitivity, -1, 1);
+      wantPitch = clamp(wantPitch - th.y * this.padSensitivity * (this.invertPadPitch ? -1 : 1), -1, 1);
+      this.lastDevice = 'touch';
     }
 
     // --- gamepad ----------------------------------------------------------
@@ -199,7 +214,7 @@ export class Controls {
     const padBoost = this.pad && this.pad.connected &&
       (this.pad.held(PAD.A) || this.pad.triggers.left > 0.6);
     const padBrake = this.pad && this.pad.connected && this.pad.held(PAD.B);
-    ship.input.boost = !this.cutEngines && (this._held('boost') || padBoost);
+    ship.input.boost = !this.cutEngines && (this._held('boost') || padBoost || !!(this.touch && this.touch.boost));
     ship.input.brake = this._held('brake') || padBrake;
     ship.input.lateral = (this._held('strafeR') ? 1 : 0) - (this._held('strafeL') ? 1 : 0);
     ship.input.vertical = (this._held('liftUp') ? 1 : 0) - (this._held('liftDown') ? 1 : 0);

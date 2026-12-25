@@ -14,7 +14,7 @@
 //   clouds.storms                      live electrical cells, world space
 //   clouds.lights                      LightRegistry: lamps, plumes, biolum
 //   clouds.shaft                       god-ray tuning, live
-//   clouds.setQuality(name)            'low' | 'medium' | 'high' | 'ultra'
+//   clouds.setQuality(name)            'lowest' | 'low' | 'medium' | 'high' | 'ultra'
 //   clouds.coverageAt(x, z)            weather-map coverage for a column
 //   clouds.verifyAgreement(renderer)   proves the CPU query matches the shader
 //   await clouds.benchPass(renderer, scene, camera)   times the march alone
@@ -116,16 +116,27 @@ function meanOf(v) {
  * step and a growth factor. `shaftRange` is where shafts stop being marched and
  * become a constant, which is a saving of about a quarter of their cost for a
  * difference visible nowhere.
+ *
+ * The last line of each is everything that is not the march. `samples` is the
+ * multisampling of the cabin, `lite` is the cabin's cheap shader (on the phone's
+ * screen at `low` the cabin was two and a half times the price of the clouds, and
+ * no setting touched it), and `probeEvery` and `carveEvery` are how many frames
+ * apart the light probe is redrawn and the holes are sent to the card.
  */
+const FULL = { samples: 4, lite: false, probeEvery: 1, carveEvery: 1 };
 export const CLOUD_QUALITY = {
+  lowest: { scale: 0.36, steps: 84,  lightSteps: 2,  msOctaves: 2, maxDist: 12000, minStep: 34, growth: 0.050, stride: 0.175, maxStep: 300, coarseMin: 140, coarseMax: 320, tauCap: 0.55, softK: 0.0052, detailFade: [120, 500],
+            shaftSteps: 3, shadowTaps: 1, shaftStride: [280, 0.110], shaftReach: [240, 3.60], shaftRange: [700, 1600],
+            samples: 2, lite: true, probeEvery: 4, carveEvery: 2 },
   low:    { scale: 0.42, steps: 120, lightSteps: 3,  msOctaves: 2, maxDist: 15000, minStep: 26, growth: 0.038, stride: 0.1375, maxStep: 240, coarseMin: 110, coarseMax: 260, tauCap: 0.45, softK: 0.0044, detailFade: [200, 800],
-            shaftSteps: 4, shadowTaps: 2, shaftStride: [200, 0.080], shaftReach: [180, 3.20], shaftRange: [900, 2200] },
+            shaftSteps: 4, shadowTaps: 2, shaftStride: [200, 0.080], shaftReach: [180, 3.20], shaftRange: [900, 2200],
+            samples: 2, lite: true, probeEvery: 3, carveEvery: 2 },
   medium: { scale: 0.50, steps: 176, lightSteps: 5,  msOctaves: 4, maxDist: 19000, minStep: 19, growth: 0.025, stride: 0.10, maxStep: 175, coarseMin: 80,  coarseMax: 220, tauCap: 0.34, softK: 0.0036, detailFade: [350, 1300],
-            shaftSteps: 6, shadowTaps: 3, shaftStride: [120, 0.060], shaftReach: [110, 2.10], shaftRange: [1200, 3000] },
+            shaftSteps: 6, shadowTaps: 3, shaftStride: [120, 0.060], shaftReach: [110, 2.10], shaftRange: [1200, 3000], ...FULL },
   high:   { scale: 0.50, steps: 300, lightSteps: 8,  msOctaves: 4, maxDist: 24000, minStep: 13, growth: 0.016, stride: 0.075, maxStep: 130, coarseMin: 55,  coarseMax: 175, tauCap: 0.24, softK: 0.0030, detailFade: [500, 2000],
-            shaftSteps: 7, shadowTaps: 3, shaftStride: [68,  0.045], shaftReach: [78,  1.95], shaftRange: [1600, 4000] },
+            shaftSteps: 7, shadowTaps: 3, shaftStride: [68,  0.045], shaftReach: [78,  1.95], shaftRange: [1600, 4000], ...FULL },
   ultra:  { scale: 0.66, steps: 384, lightSteps: 10, msOctaves: 4, maxDist: 30000, minStep: 9,  growth: 0.012, stride: 0.055, maxStep: 95,  coarseMin: 36,  coarseMax: 130, tauCap: 0.20, softK: 0.0024, detailFade: [800, 3200],
-            shaftSteps: 9, shadowTaps: 4, shaftStride: [52, 0.035], shaftReach: [45,  1.72], shaftRange: [2000, 5000] },
+            shaftSteps: 9, shadowTaps: 4, shaftStride: [52, 0.035], shaftReach: [45,  1.72], shaftRange: [2000, 5000], ...FULL },
 };
 
 /**
@@ -461,6 +472,7 @@ export class CloudSystem {
     this._gpuExt = null;
     this._gpuScope = null;
     this._gpuQueries = [];
+    this._carveFrame = 0;
 
     this._scratchW = new Float32Array(4);
     this._scratchS = new Float32Array(4);
@@ -663,6 +675,7 @@ export class CloudSystem {
     this.setQuality(quality);
     /** Everything after the march. See pipeline.js. */
     this.pipeline = new FramePipeline(this);
+    this._applyFrameCosts();
   }
 
   /** Rebuilds the march program. Costs a shader compile, so it is not something
@@ -698,8 +711,19 @@ export class CloudSystem {
     this.marchUniforms.uDetailFade.value.set(q.detailFade[0], q.detailFade[1]);
     this.marchUniforms.uShaftStep.value.set(q.shaftReach[0], q.shaftReach[1], q.shaftStride[0], q.shaftStride[1]);
     this._writeShaftUniforms();
+    this._applyFrameCosts();
     return this;
   }
+
+  _applyFrameCosts() {
+    // The first call comes from the constructor, before there is a pipeline.
+    if (!this.pipeline) return;
+    this.pipeline.samples = this.preset.samples;
+    this.pipeline.probeEvery = this.preset.probeEvery;
+  }
+
+  /** Start again on a new card. See ui/lifeline.js. */
+  forget() { this._gpuQueries.length = 0; this._gpuScope = null; this._gpuExt = null; this.pipeline.forget(); }
 
   /** The art-direction half of the god rays, pushed to the shader. Separate from
    *  setQuality because these are tuned live and must not cost a shader
@@ -942,7 +966,7 @@ export class CloudSystem {
     u.uSunDir.value.copy(this.sun).normalize();
 
     this._writeFieldUniforms();
-    this.carve.flush(renderer);
+    if (this._carveFrame++ % this.preset.carveEvery === 0) this.carve.flush(renderer);
 
     // Jitter and dither phases are functions of simulation time, never of a
     // frame counter. Two captures seeked to the same time have to produce the

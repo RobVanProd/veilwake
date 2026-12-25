@@ -49,7 +49,7 @@
 
   #fatal {
     position: fixed; inset: 0; display: none; place-content: center;
-    padding: 6vw; background: #05070b; color: #ffb4b4;
+    padding: 6vw; background: #05070b; color: #ffb4b4; max-width: 100vw; box-sizing: border-box; justify-items: start;
     font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow: auto; z-index: 99;
   }
   #fatal.show { display: grid; }
@@ -68,6 +68,14 @@
     const fatal = document.getElementById('fatal');
     function show(err) {
       fatal.classList.add('show');
+      // The one failure that is the machine's and not the game's, and which a
+      // player will meet: a browser that has just had its graphics crash may
+      // refuse to give a page any more for a few minutes.
+      if (/creating WebGL context/i.test(String(err && err.message || err))) {
+        fatal.textContent = 'NO GRAPHICS\n\nThis browser would not start WebGL 2, which the game is drawn with.\nIf it was working a moment ago, close this tab, wait a minute or two, and open the page again.';
+        console.error('[fatal]', err);
+        return;
+      }
       fatal.textContent = (fatal.textContent ? fatal.textContent + '\n\n' : '') +
         (err && err.stack ? err.stack : String(err));
       console.error('[fatal]', err);

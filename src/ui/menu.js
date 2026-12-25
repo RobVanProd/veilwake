@@ -73,6 +73,8 @@ export const SETTINGS_DEFAULTS = {
   sfx: 1.0,
   // An index into QUALITY_STEPS, and 0 is `auto`.
   quality: 0,
+  // How many levels that list had when the index was saved, `auto` and all.
+  qualityOf: QUALITY_STEPS.length,
 };
 
 /**
@@ -101,6 +103,10 @@ function loadSettings() {
       const want = typeof SETTINGS_DEFAULTS[k];
       if (typeof got[k] === want) out[k] = got[k];
     }
+    // `lowest` went in under `low`, and a choice made before it was there means
+    // the level it named and not the place in the list.
+    if (!('qualityOf' in got) && out.quality > 0) out.quality++;
+    out.qualityOf = QUALITY_STEPS.length;
   } catch { /* corrupt blob: the defaults above are already correct */ }
   return out;
 }
@@ -302,6 +308,24 @@ const CSS = `
 .vw-options .vw-list.more-above { --vw-fade-top: transparent; }
 .vw-options .vw-list.more-below { --vw-fade-bot: transparent; }
 .vw-options .vw-list::-webkit-scrollbar { display: none; }
+
+/* A fingertip is about nine millimetres across and does not hover. */
+@media (hover: none) and (pointer: coarse) {
+  .vw-row { padding-top: 1em; padding-bottom: 1em; font-size: clamp(12px, 1.5vw, 15px); }
+  .vw-title .vw-list { margin-top: 0; }
+  /* As wide as a thumb is careless, not as wide as the word. */
+  .vw-title .vw-row { min-width: 40vw; }
+  .vw-track { height: 40px; width: clamp(120px, 22vw, 220px); touch-action: none; }
+  .vw-knob { top: 11px; width: 3px; height: 18px; }
+  .vw-options .vw-list { touch-action: pan-y; }
+  .vw-options .vw-panel { padding-top: 3vh; padding-bottom: 3vh; }
+}
+@media (max-height: 420px) {
+  .vw-title-block { bottom: 7vh; gap: .7rem; }
+  .vw-panel-col { gap: .5rem; }
+  .vw-options .vw-list { max-height: 56vh; }
+  .vw-note { min-height: 2.6em; line-height: 1.35; }
+}
 /* The same 2.2em indent the rows use, so the heading lines up with the LABELS
    and the selection hairline hangs out into the margin the way a printed mark
    does, rather than pushing the text it marks sideways. */
@@ -397,6 +421,7 @@ export class Menus {
    * @param {()=>void} [opts.onStart]    the title was dismissed
    * @param {()=>void} [opts.onRestart]  the player asked to go again
    * @param {()=>void} [opts.onTitle]    back to the title mid-run; row is hidden if absent
+   * @param {{inUse:boolean, goFullscreen():void}} [opts.touch] thumbs: see ui/touch.js
    * @param {boolean} [opts.livingTitle] see below
    * @param {boolean} [opts.showTitle]   show the title immediately on construction
    */
@@ -404,7 +429,7 @@ export class Menus {
     parent = document.body,
     loop = null, pad = null, input = null,
     shipCam = null, controls = null, hud = null,
-    onAudio = null, onQuality = null, onStart = null, onRestart = null, onTitle = null,
+    onAudio = null, onQuality = null, onStart = null, onRestart = null, onTitle = null, touch = null,
     livingTitle = true, showTitle = true,
   } = {}) {
     installTokens();
@@ -413,7 +438,7 @@ export class Menus {
     this.loop = loop; this.pad = pad; this.input = input;
     this.shipCam = shipCam; this.controls = controls; this.hud = hud;
     this.onAudio = onAudio; this.onQuality = onQuality; this.onStart = onStart;
-    this.onRestart = onRestart; this.onTitle = onTitle;
+    this.onRestart = onRestart; this.onTitle = onTitle; this.touch = touch;
 
     /**
      * Whether the world keeps moving under the title.
@@ -539,6 +564,7 @@ export class Menus {
 
   resume() {
     if (this.screen === 'ending' || this.screen === 'title') return this;
+    if (this.touch) this.touch.goFullscreen();
     return this._enter([]);
   }
 
@@ -653,6 +679,12 @@ export class Menus {
     return this;
   }
 
+  /** The machine could not stand the picture it was asked for: see ui/lifeline.js. */
+  forgetQuality() {
+    this.settings.quality = 0; saveSettings(this.settings);
+    if (this.screen === 'options') this._refresh('options');
+  }
+
   _changed(key) {
     const s = this.settings;
     if (this.shipCam && this.shipCam.setComfort && key in SETTINGS_DEFAULTS && key in this.shipCam.comfort) {
@@ -733,7 +765,7 @@ export class Menus {
       toggle('invertPadPitch', 'invert stick pitch', 'Pull back to climb, as in an aircraft.', 'inverted', 'normal'),
 
       { kind: 'header', label: 'picture' },
-      slider('quality', 'picture quality', 'Auto starts high and steps down if the game runs slowly. Lower it if the ship feels like it is flying through treacle.',
+      slider('quality', 'picture quality', 'Auto steps down if the game runs slowly, and begins low on a phone. Lower it if the ship feels like it is flying through treacle.',
         { min: 0, max: QUALITY_STEPS.length - 1, step: 1, format: (v) => QUALITY_STEPS[Math.round(v)] || QUALITY_STEPS[0] }),
 
       { kind: 'header', label: 'audio' },
@@ -1016,6 +1048,7 @@ export class Menus {
   _hintText(name) {
     const padOn = !!(this.pad && this.pad.connected);
     const sep = ' · ';
+    if (!padOn && this.touch && this.touch.inUse) return name === 'options' ? 'tap to choose · drag to set · scroll for more' : 'tap to choose';
     const move = padOn ? 'stick select' : '↑↓ select';
     const ok = padOn ? '[A] confirm' : 'enter confirm';
     if (name === 'options') {
