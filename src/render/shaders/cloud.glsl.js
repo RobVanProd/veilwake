@@ -594,7 +594,7 @@ vec3 vw_localLights(vec3 p, vec3 rd, float soft) {
     //
     // e is the radiance at the sample. What reaches the image is that radiance times
     // the gain the path applies, and for the path that draws the beam — the mist
-    // in vw_mist — that gain is uShaft.w, currently 45. Comparing the ungained
+    // in vw_mist — that gain is uShaft.w, tens of times. Comparing the ungained
     // number against uLightCutoff therefore asked the wrong question, and it had a
     // visible consequence once the ship lamp was authored to reach eight hundred
     // metres instead of dying at two: at 600 m along the beam the unoccluded
@@ -741,7 +741,7 @@ vec3 vw_mist(vec3 rd, float a, float b, float cosT, float jit,
   vec3 rad = uHazeColor * uShaft.x
            + uSunColor * (vw_shaftPhase(cosT) * uShaft.y * shadow * scatterers);
   // Local lights get their own gain. The mist is thin — uAerialK is a mean free
-  // path of eleven kilometres — so the fraction of a lamp's light that scatters
+  // path of seventeen kilometres — so the fraction of a lamp's light that scatters
   // toward the camera over the length of its own beam is tiny, and the honest
   // number leaves the beam invisible. The gain says the air between the clouds
   // is a thin extension of the cloud field rather than clean air, which is what
@@ -997,7 +997,10 @@ void main() {
     float over = vw_density(p + vec3(0.0, 85.0, 0.0), 0.0, soft, oh, ow);
     vw_lobes = 0.0;
     vw_step = 0.0;
-    float open = exp(-(near * 1.7 + over * 1.1));
+    // The one overhead carries most of it: on the face the eye can see, the tap
+    // toward the eye is always in clear air, so only what is above tells a ledge
+    // from the hollow under it.
+    float open = exp(-(near * 1.7 + over * 2.8));
     amb *= uCavity.x + uCavity.y * open;
 
     // The medium has a colour of its own.

@@ -415,7 +415,7 @@ export class CloudSystem {
     // enough for a beam to read without every open-sky frame turning into a dust
     // storm, so the three are tuned together and moving one alone will not work.
     this.shaft = {
-      mist: 1.0, sun: 5.0, phaseG: 0.58, local: 45.0, farShadow: 0.30,
+      mist: 1.0, sun: 5.0, phaseG: 0.58, local: 70.0, farShadow: 0.30,
       sigma: 0.045, floor: 0.10, densGain: 14.0,
     };
 
@@ -589,7 +589,10 @@ export class CloudSystem {
       // *warmer* than the light, which inverts the palette.
       uSigmaT: { value: 0.16 },
       uPowder: { value: 0.75 },
-      uAerialK: { value: 9.0e-5 },
+      // A mean free path of seventeen kilometres. At eleven, anything past three
+      // was a cut-out: one flat tone with a bright edge. `shaft.local` moves with
+      // this the other way, so that a lamp's beam stays as bright as it was.
+      uAerialK: { value: 5.8e-5 },
       uLightStep: { value: 42 },
       uLightFar: { value: 2400 },
       // Growth per step, and how fast the shadow cone widens with distance. The
@@ -611,8 +614,8 @@ export class CloudSystem {
       uLightPar: { value: vec4Array(MAX_MARCH_LIGHTS) },
       // A light contributing less than this to a sample does not get an
       // occlusion march. Set against the scale of the palette, where a lit cloud
-      // face is around 1.0, so this is roughly "two per cent of nothing".
-      uLightCutoff: { value: 0.02 },
+      // face is around 1.0; it is compared after `shaft.local`, and moves with it.
+      uLightCutoff: { value: 0.031 },
       // One local-light sub-sample per 14 m of mist span. Set against the width
       // of a beam rather than against anything about the march: a lamp cone at
       // a hundred metres is some tens of metres across, and a stride that steps
