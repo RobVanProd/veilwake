@@ -215,7 +215,7 @@ const HOLE = { x: 0, y: 0 };
 /** Mirror of vw_carveKeep. */
 function carveKeep(hole, n) {
   const c = hole.x + (n - 0.5) * 0.62 * smoothstep(0, 0.30, hole.x);
-  return (1 - smoothstep(0.40, 0.56, c)) * (1 + hole.y * 1.1);
+  return (1 - smoothstep(0.40, 0.56, c)) * (1 + Math.min(hole.y, 0.5) * 2.2);
 }
 
 const remapG = (v, lo, hi) => clamp01((v - lo) / Math.max(hi - lo, 1e-5));
@@ -531,6 +531,7 @@ export class CloudSystem {
       uCarveHalf: { value: new THREE.Vector3(CARVE.PX / 2 - 205, CARVE.PY / 2 - 205, CARVE.PZ / 2 - 205) },
       uCarvePeriodInv: { value: new THREE.Vector3(1 / CARVE.PX, 1 / CARVE.PY, 1 / CARVE.PZ) },
       uCarveOn: { value: 0 },
+      uBillowOn: { value: 0 },
     };
 
     this.marchUniforms = {
@@ -892,6 +893,7 @@ export class CloudSystem {
     const c = this._carveCentre();
     u.uCarveCentre.value.set(c.x, c.y, c.z);
     u.uCarveOn.value = this.carve.live.length > 0 ? 1 : 0;
+    u.uBillowOn.value = this.carve.billowing ? 1 : 0;
   }
 
   _writeCameraUniforms(camera, renderer) {
@@ -960,18 +962,24 @@ export class CloudSystem {
                  + Math.sin(TAU * (S[2] * 2.3 - f.breath[1])) * f.breath[3];
 
     const coverage = clamp01(W[0] * f.covGain + f.covBias - f.dome * h + breath);
-    if (coverage <= 0.001) return 0;
+    let hole = null, billow = 0;
+    if (this.carve.billowing) { hole = this._hole(px, py, pz); billow = clamp01(hole.y * 2 - 1); }
+    if (coverage <= 0.001 && billow <= 0) return 0;
 
     let wfbm = S[1] * 0.625 + S[2] * 0.25 + S[3] * 0.125;
     wfbm = lerp(wfbm, S[1], clamp01(soft * 1.8));
     const base = remapG(S[0], wfbm * 0.52 - 0.10 - soft, 1.0 + soft);
     const grad = heightGradient(h, W[1]);
 
-    let d = remapG(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35);
+    let d = coverage > 0.001 ? remapG(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0;
+    if (billow > 0) {
+      const inv = f.invShape * 3;
+      sample3D(this.shape, (px + f.shapeAdvect[0]) * inv, (py + f.shapeAdvect[1]) * inv, (pz + f.shapeAdvect[2]) * inv, D);
+      d = Math.max(d, remapG(D[0] * 0.40 + D[1] * 0.35 + D[2] * 0.25, 1.0 - 1.15 * billow, 1.0));
+    }
     if (d <= 0) return 0;
-    d *= coverage;
 
-    const hole = this._hole(px, py, pz);
+    if (!hole) hole = this._hole(px, py, pz);
     const holed = hole.x > 0 || hole.y > 0;
     if (hole.x > 0.88) return 0;
 
@@ -1043,6 +1051,9 @@ export class CloudSystem {
       this.carve.capsule({ ...a }, { ...b }, opts);
     }
   }
+
+  /** Push up new cloud around a world point. See CarveVolume.billow. */
+  billow(p, opts) { return this.carve.billow(this.toMass(p, this._massA), opts); }
 
   /** Bore whatever the creatures have carved since the last call. */
   syncCorridors() {

@@ -214,6 +214,8 @@ const creatureCtx = {
   // set without saying so: for as long as they have been in the game the four of
   // them have been hunting by smell in a world with no smell in it.
   trails: signature,
+  // What it can do to the medium, besides leave a hole in it.
+  billow: (p, o) => clouds.billow(p, o),
   rng: () => rng.float(),
 };
 

@@ -45,6 +45,8 @@ export const CARVE = {
   /** Bytes per unit of carve. 2.0 is the most a hole can hold. */
   UNIT: 95,
   PILE_UNIT: 63,
+  /** The most a rim piles up. Past half scale it is new cloud; see billow(). */
+  RIM_PILE: 0.5,
   /** Seconds for one unit of carve to heal, and for a full pile-up to relax. */
   HEAL: 120,
   SETTLE: 26,
@@ -79,6 +81,7 @@ export class CarveVolume {
     this.now = 0;
     this.phase = 0;
     this.revision = 0;
+    this.billowUntil = -Infinity;
     this.texture = null;
   }
 
@@ -203,7 +206,7 @@ export class CarveVolume {
                   if (v > old) { D[o] = v > 255 ? 255 : v; touched = true; }
                 } else if (old <= NEUTRAL) {
                   const w = (Math.sqrt(q2) - 1) / (RIM - 1);      // 0 at the wall, 1 at the rim's edge
-                  const v = NEUTRAL - pile * PILE_UNIT * 4 * w * (1 - w);
+                  const v = NEUTRAL - pile * CARVE.RIM_PILE * PILE_UNIT * 4 * w * (1 - w);
                   if (v < old) { D[o] = v; touched = true; }
                 }
               }
@@ -214,6 +217,55 @@ export class CarveVolume {
     if (wrote) this.revision++;
     return wrote;
   }
+
+  /**
+   * Heap vapour up until there is cloud where there was none.
+   *
+   * The lower half of the pile scale thickens cloud that is already there, which
+   * is all a rim should do. The upper half makes it, out of the same noise as
+   * the rest of the sky, so what a creature pushes in front of it is weather and
+   * not a grey ball. It never fills a hole: something that has been through is
+   * still open behind it.
+   *
+   * @param {{x,y,z}} c  mass space
+   * @param {{radius:number, amount?:number}} o  `amount` 0 to 1, how solid
+   */
+  billow(c, { radius, amount = 1 }) {
+    const lo = (p) => Math.floor((p - radius) / CELL - 0.5), hi = (p) => Math.ceil((p + radius) / CELL - 0.5);
+    const D = this.data, R2 = radius * radius;
+    let wrote = false;
+    for (let Bz = Math.floor(lo(c.z) / BRICK); Bz <= Math.floor(hi(c.z) / BRICK); Bz++)
+      for (let By = Math.floor(lo(c.y) / BRICK); By <= Math.floor(hi(c.y) / BRICK); By++)
+        for (let Bx = Math.floor(lo(c.x) / BRICK); Bx <= Math.floor(hi(c.x) / BRICK); Bx++) {
+          if (!this._inWindow(Bx, By, Bz)) continue;
+          let id = -1, touched = false;
+          for (let k = Bz * BRICK; k < (Bz + 1) * BRICK; k++) {
+            const ez = (k + 0.5) * CELL - c.z;
+            for (let j = By * BRICK; j < (By + 1) * BRICK; j++) {
+              const ey = (j + 0.5) * CELL - c.y, yz = ey * ey + ez * ez;
+              if (yz >= R2) continue;
+              const row = NX * (mod(j, NY) + NY * mod(k, NZ));
+              for (let i = Bx * BRICK; i < (Bx + 1) * BRICK; i++) {
+                const ex = (i + 0.5) * CELL - c.x, q2 = (ex * ex + yz) / R2;
+                if (q2 >= 1) continue;
+                if (id < 0) id = this._claim(Bx, By, Bz);
+                const o = mod(i, NX) + row, old = D[o];
+                if (old > NEUTRAL) continue;
+                // Rounded, for the reason capsule() is: it has to come apart
+                // from the outside in, and a flat one goes out like a lamp.
+                const v = NEUTRAL - PILE_UNIT * Math.min(1, 1.45 * amount * (1 - q2));
+                if (v < old) { D[o] = v; touched = true; }
+              }
+            }
+          }
+          if (touched) { this._touch(id); wrote = true; }
+        }
+    if (wrote) { this.revision++; this.billowUntil = this.now + CARVE.SETTLE + 1; }
+    return wrote;
+  }
+
+  /** Whether there may be cloud here that the weather knows nothing about. */
+  get billowing() { return this.live.length > 0 && this.now < this.billowUntil; }
 
   // --- closing -------------------------------------------------------------
 
@@ -227,7 +279,7 @@ export class CarveVolume {
       const dt = t - this.healedAt[b];
       this.healedAt[b] = t;
       const heal = this.owed[b] + dt * UNIT / CARVE.HEAL;
-      const settle = this.owedPile[b] + dt * PILE_UNIT / CARVE.SETTLE;
+      const settle = this.owedPile[b] + dt * CARVE.RIM_PILE * PILE_UNIT / CARVE.SETTLE;
       const h = Math.floor(heal), s = Math.floor(settle);
       this.owed[b] = heal - h; this.owedPile[b] = settle - s;
       if (h === 0 && s === 0) continue;
@@ -256,6 +308,7 @@ export class CarveVolume {
   }
 
   reset() {
+    this.billowUntil = -Infinity;
     for (let k = this.live.length - 1; k >= 0; k--) this._clearBrick(this.live[k], k);
     this.revision++;
   }

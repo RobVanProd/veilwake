@@ -104,6 +104,36 @@ export function run(GAME) {
   fly(6);
   check('and drifting through it does not', V.live.length === 0, 'a ship under 9 m/s leaves no hole', `${V.live.length} bricks`);
 
+  // --- and the opposite of a hole ------------------------------------------
+  // What a Listener drives in front of it: cloud where there was none.
+  V.reset(); wake.reset();
+  const clear = (() => {
+    for (let r = 0; r < 40000; r += 200) {
+      const q = { x: p.x + r, y: 760, z: p.z - r * 0.37 };
+      let s = 0; for (let a = -300; a <= 300; a += 60) s += C.densityAt(q.x + a, q.y, q.z, 0) + C.densityAt(q.x, q.y + a, q.z, 0) + C.densityAt(q.x, q.y, q.z + a, 0);
+      if (s === 0) return q;
+    }
+    return null;
+  })();
+  C.update(0, { getWorldPosition: (v) => v.set(clear.x, clear.y, clear.z) });
+  const across = () => C.transmittance(clear.x - 300, clear.y, clear.z, clear.x + 300, clear.y, clear.z);
+  const before = across();
+  C.billow(clear, { radius: 220, amount: 1 });
+  const after = across(), heart = C.densityAt(clear.x, clear.y, clear.z, 0);
+  check('vapour can be pushed up out of clear air', before === 1 && after < 0.02 && heart > 0.2,
+    'clear before, opaque after', `${f3(before)} then ${f3(after)}, ${f3(heart)} at its heart`);
+  const both = C.verifyAgreement(GAME.renderer, { around: clear, radius: 200 });
+  check('the CPU and the GPU agree about it', both.ok && both.cloudySamples > 60,
+    'error < 0.02 over 60+ cloudy samples', `${both.maxAbsError} over ${both.cloudySamples}`);
+  C.bore([{ x: clear.x - 300, y: clear.y, z: clear.z }, { x: clear.x + 300, y: clear.y, z: clear.z }], { radius: 110, amount: 2, pile: 0.8 });
+  let shell = 0; for (let a = 0; a < 12; a++) for (const r of [90, 110, 130, 150]) shell = Math.max(shell, C.densityAt(clear.x, clear.y + Math.sin(a * 0.52) * r, clear.z + Math.cos(a * 0.52) * r, 0));
+  check('and what comes through it leaves a hollow', across() > 0.98 && shell > 0.2,
+    'open down the middle, walled round it', `${f3(across())} along it, ${f3(shell)} in the wall`);
+  V.reset(); C.billow(clear, { radius: 220, amount: 1 });
+  // A brick is healed once in sixty steps, so the step has to be a short one.
+  for (let i = 0; i < 600; i++) C.update(0.1, { getWorldPosition: (v) => v.set(clear.x, clear.y, clear.z) });
+  check('and it settles', V.live.length === 0 && !V.billowing, 'nothing left after 60 s', `${V.live.length} bricks`);
+
   // Leave the world as it was found.
   V.reset(); wake.reset(); C.corridors.length = 0;
   C.update(0, GAME.camera);

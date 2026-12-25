@@ -82,6 +82,7 @@ uniform vec3  uCarveCentre;  // window centre, cloud space
 uniform vec3  uCarveHalf;    // window half extent, metres
 uniform vec3  uCarvePeriodInv;
 uniform float uCarveOn;
+uniform float uBillowOn;     // some of it is cloud that was not there before
 
 const float VW_TAU = 6.28318530718;
 
@@ -121,6 +122,23 @@ float vw_heightGradient(float h, float form) {
   return mix(a, tower, clamp(form * 2.0 - 1.0, 0.0, 1.0));
 }
 
+/**
+ * How much vapour has been pushed out of a point, and how much piled up there.
+ *
+ * x is the hole, 0 undisturbed to 2 freshly bored by something enormous; y is
+ * the displaced vapour heaped against its rim, 0 to 1. The volume is periodic,
+ * so anything outside the window it currently describes is masked: without that
+ * a tunnel at 700 m would show a ghost of itself at 2700.
+ */
+vec2 vw_hole(vec3 p) {
+  if (uCarveOn < 0.5) return vec2(0.0);
+  vec3 e = (uCarveHalf - abs(p - uCarveCentre)) * (1.0 / 160.0);
+  float inside = clamp(min(e.x, min(e.y, e.z)), 0.0, 1.0);
+  if (inside <= 0.0) return vec2(0.0);
+  float v = texture(uCarve, (p + uShapeAdvect) * uCarvePeriodInv).r * 255.0 - 64.0;
+  return vec2(max(v, 0.0) * (1.0 / 95.0), max(-v, 0.0) * (1.0 / 63.0)) * inside;
+}
+
 // Conservative emptiness test for the empty-space search.
 //
 // Substitutes the maximum possible value for the shape term and the maximum
@@ -139,7 +157,9 @@ bool vw_possible(vec3 p, float soft) {
   float h = vw_heightFraction(p);
   float cov = clamp(vw_cover(w.r, h) + uBreath.z + uBreath.w, 0.0, 1.0);
   float grad = vw_heightGradient(h, w.g);
-  return grad > 1.0 - cov - soft * 0.5;
+  if (grad > 1.0 - cov - soft * 0.5) return true;
+  // Pushed-up vapour is the one kind of cloud the weather map cannot predict.
+  return uBillowOn > 0.5 && vw_hole(p).y > 0.54;
 }
 
 // Density at a point in cloud space, in [0, uDensityScale].
@@ -156,30 +176,13 @@ bool vw_possible(vec3 p, float soft) {
 // makes a single sample representative of the volume it stands for, which is
 // what a properly prefiltered field would give and is roughly a hundred times
 // cheaper. Gameplay queries always pass 0, so the CPU field is the sharp one.
-/**
- * How much vapour has been pushed out of a point, and how much piled up there.
- *
- * x is the hole, 0 undisturbed to 2 freshly bored by something enormous; y is
- * the displaced vapour heaped against its rim, 0 to 1. The volume is periodic,
- * so anything outside the window it currently describes is masked: without that
- * a tunnel at 700 m would show a ghost of itself at 2700.
- */
-vec2 vw_hole(vec3 p) {
-  if (uCarveOn < 0.5) return vec2(0.0);
-  vec3 e = (uCarveHalf - abs(p - uCarveCentre)) * (1.0 / 160.0);
-  float inside = clamp(min(e.x, min(e.y, e.z)), 0.0, 1.0);
-  if (inside <= 0.0) return vec2(0.0);
-  float v = texture(uCarve, (p + uShapeAdvect) * uCarvePeriodInv).r * 255.0 - 64.0;
-  return vec2(max(v, 0.0) * (1.0 / 95.0), max(-v, 0.0) * (1.0 / 63.0)) * inside;
-}
-
 // What is left of the cloud there. The hole is a threshold on a smooth field
 // displaced by the cloud's own noise, not a multiplier: a multiplier gives a
 // smooth grey tube, and this gives a wall with billows and torn edges, because
 // where the wall *is* is decided by the same noise the cloud is made of.
 float vw_carveKeep(vec2 hole, float n) {
   float c = hole.x + (n - 0.5) * 0.62 * smoothstep(0.0, 0.30, hole.x);
-  return (1.0 - smoothstep(0.40, 0.56, c)) * (1.0 + hole.y * 1.1);
+  return (1.0 - smoothstep(0.40, 0.56, c)) * (1.0 + min(hole.y, 0.5) * 2.2);
 }
 
 // How close the sample is to the eye, 1 to 0. Set by the march before it asks.
@@ -199,7 +202,10 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
                + sin(VW_TAU * (s.b * 2.3 - uBreath.y)) * uBreath.w;
 
   float coverage = clamp(vw_cover(w.r, h) + breath, 0.0, 1.0);
-  if (coverage <= 0.001) return 0.0;
+  vec2 hole = vec2(0.0);
+  float billow = 0.0;
+  if (uBillowOn > 0.5) { hole = vw_hole(p); billow = clamp(hole.y * 2.0 - 1.0, 0.0, 1.0); }
+  if (coverage <= 0.001 && billow <= 0.0) return 0.0;
 
   float wfbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
   // Fold the erosion stack down to its coarsest octave as the sample gets
@@ -210,11 +216,17 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   float base = vw_remap(s.r, wfbm * 0.52 - 0.10 - soft, 1.0 + soft);
   float grad = vw_heightGradient(h, w.g);
 
-  float d = vw_remap(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35);
+  float d = coverage > 0.001 ? vw_remap(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0.0;
+  // New cloud, out of the same noise, wherever something has pushed enough of it
+  // up. At three times the frequency: the body octaves are features of a cloud a
+  // kilometre across, and this is two hundred metres of it, boiling.
+  if (billow > 0.0) {
+    vec4 b = texture(uShape, (p + uShapeAdvect) * (uPeriodInv.x * 3.0));
+    d = max(d, vw_remap(b.r * 0.40 + b.g * 0.35 + b.b * 0.25, 1.0 - 1.15 * billow, 1.0));
+  }
   if (d <= 0.0) return 0.0;
-  d *= coverage;
 
-  vec2 hole = vw_hole(p);
+  if (uBillowOn < 0.5) hole = vw_hole(p);
   bool holed = hole.x > 0.0 || hole.y > 0.0;
   // Nothing displaces a hole deeper than this back into being cloud.
   if (hole.x > 0.88) return 0.0;
@@ -333,6 +345,15 @@ ${SKY_GLSL}
 float vw_hg(float c, float g) {
   float g2 = g * g;
   return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5);
+}
+
+// How far the empty-space search may go at once. The weather varies over hundreds
+// of metres and can be strode through. Vapour something has pushed up and then
+// bored out is a wall forty metres thick with nothing either side of it, and a
+// stride longer than that hits it in some pixels and not in their neighbours.
+float vw_stride(float t) {
+  float s = clamp(t * uStepRange.y * 2.5, uStepRange.w, uCoarseMax);
+  return uBillowOn > 0.5 ? min(s, 14.0 + t * 0.02) : s;
 }
 
 // Per-pixel dither value from the tiling blue-noise mask. See noise.js for why
@@ -781,7 +802,7 @@ void main() {
   // of noise across it, and the reconstruction filter cannot remove that.
   float jit2 = fract(jit * 1.61803399 + uJitter * 0.7548776662 + 0.5);
 
-  float t = t0 + clamp(t0 * uStepRange.y * 2.5, uStepRange.w, uCoarseMax) * jit;
+  float t = t0 + vw_stride(t0) * jit;
 
   // How far along the ray the mist integral has been carried. The empty-space
   // search rewinds t whenever it finds something, and without this the span it
@@ -843,7 +864,7 @@ void main() {
       // pixel, the cloud fills with dots. The upper bound is the other half of
       // it: the conservative test is smooth over a few hundred metres and no
       // further, so the stride cannot be allowed past that either.
-      float dc = clamp(t * uStepRange.y * 2.5, uStepRange.w, uCoarseMax);
+      float dc = vw_stride(t);
       if (vw_possible(p, soft)) { coarse = false; miss = 0; t = max(t0, t - dc * (1.0 - jit * 0.9)); }
       else t += dc;
       continue;

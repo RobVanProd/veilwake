@@ -693,8 +693,8 @@ player can perceive and answer. Constants are in `BREACH`, `src/game/creatures/s
 |---|---|---|
 | dive | Leaves the corridor and goes under, up to 10 s, re-aiming at what it hears | A falling groan off the bearing it left by |
 | hush | Stops, 2.6–3.8 s | The score and most of the ship are taken away |
-| swell | Winds up for 1.7 s at a point 940 m off, usually within 35° of the bow | A rising tone; the vapour starts to move |
-| lunge | Goes through the predicted point at 320 m/s | The whole animal, and the hole it leaves |
+| swell | Winds up for 1.7 s at a point 940 m off, usually within 35° of the bow | A rising tone; vapour boils up in front of it where there was none |
+| lunge | Goes through the predicted point at 320 m/s | A head of cloud coming at the glass; the animal bursts out of it in the last second, and leaves the tunnel behind |
 | rest | 9–14 s; 3.5–6 s if it could still hear the ship | It passes, and either loses the ship or comes round |
 
 Rules that hold for every strike, and are asserted in `tests/strike.test.js`:
@@ -706,6 +706,8 @@ Rules that hold for every strike, and are asserted in `tests/strike.test.js`:
 3. **Its own rush deafens it.** While lunging it hears nothing under 26 dB(V), and it can bend
    toward what it does hear at 0.15 rad/s. The throttle decides how good its aim gets.
 4. **Losing something quiet costs it a rung** of attention. Losing something loud does not.
+5. **What it pushes is medium.** The front is cloud in the one field (2.2), so it hides the ship as
+   well as the animal, muffles what the animal can hear, and wets the glass if it reaches it.
 
 Measured over 240 attacks a row from a cruise start: holding course is hit 100 % of the time and
 boosting straight 86 %; cutting the engines in the hush 0.8 %, breaking toward it 12 %, turning

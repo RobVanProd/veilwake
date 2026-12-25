@@ -101,6 +101,15 @@ export const BREACH = {
    * already inside the mouth, so the throttle decides how good its aim gets.
    */
   lungeDeafDb: 26,
+  /**
+   * The vapour it drives in front of it. A lunge across open air used to be a
+   * dot getting larger from a kilometre out, and where to come up from could not
+   * mend that, because half of the time there was no cover anywhere near. So it
+   * brings its own: a front `frontM` ahead of its middle, which it outruns and
+   * bursts out of `breakM` short of where it is going. A pilot who cut
+   * their engines is well short of that themselves.
+   */
+  frontM: 250, frontR: 215, breakM: 60, frontStepM: 40,
   // What a miss teaches it. Losing something that went silent costs it a rung.
   missLoud: 0.05, missQuiet: 0.26,
 };
@@ -117,6 +126,7 @@ export class Breach {
     this.from = vec(); this.aim = vec(); this.dir = vec(0, 0, 1);
     this._p = vec(); this._off = vec(); this._v = 0; this._dv = this.cfg.diveMps; this._gone = 0; this._need = 0; this._span = 0;
     this._passed = false; this._hit = false; this._least = Infinity;
+    this._wall = { x: 0, y: 0, z: 0, n: 0 }; this._lobe = vec();
   }
 
   _draw([a, b]) { return this.rng ? this.rng.range(a, b) : (a + b) * 0.5; }
@@ -197,7 +207,7 @@ export class Breach {
         if (!this.scripted && !this._lock(ctx, c)) { this._end(ctx, c, 1.5); break; }
         // Never less than the warning, however close it came up.
         const lean = Math.max(K.swellSec, K.warnSec - vdist(this.aim, c.position) / K.lungeMps);
-        this._to('swell', lean);
+        this._to('swell', lean); this._wall.n = 0;
         emit(ctx, { kind: 'swell', creature: c, seconds: lean, aim: { ...this.aim }, scripted: this.scripted,
           quiet: !this.scripted && t - c.track.heard > 0.9 });
         break;
@@ -210,6 +220,7 @@ export class Breach {
         // It leans before it goes, and the cloud in front of it leans too.
         this._move(c, f, 26 * u, dt);
         c.strike = 0.12 + 0.38 * u; c.gape = 0.30 * u * u;
+        this._front(ctx, c, f, lerp(40, K.frontM, u), lerp(90, K.frontR, u), smoothstep(0, 0.8, u), 14);
         if (this.age < this._need) break;
         const dx = this.aim.x - c.position.x, dy = this.aim.y - c.position.y, dz = this.aim.z - c.position.z;
         this._span = Math.hypot(dx, dy, dz) || 1;
@@ -321,6 +332,7 @@ export class Breach {
     }
     this._move(c, d, v, dt); this._gone += v * dt;
     c.strike = approach(c.strike, 1, 6, dt);
+    if (this._span - this._gone > K.breakM + K.frontM + K.frontR) this._front(ctx, c, d, K.frontM, K.frontR, 1, K.frontStepM);
     const near = this._span - this._gone;
     c.gape = near > -40 ? approach(c.gape, near < 420 ? 1 : 0.45, near < 420 ? 5 : 2, dt) : approach(c.gape, 0, 9, dt);
     if (c.carving && c.corridor) c.corridor.carve(c.position.x, c.position.y, c.position.z, t);
@@ -350,6 +362,24 @@ export class Breach {
         c.attention = clamp01(c.attention - (quiet ? K.missQuiet : K.missLoud));
       }
       this._to('overrun');
+    }
+  }
+
+  /** Heap the medium up ahead of it, once every `every` metres or so. */
+  _front(ctx, c, f, ahead, radius, amount, every) {
+    if (!ctx.billow) return;
+    const x = c.position.x + f.x * ahead, y = c.position.y + f.y * ahead, z = c.position.z + f.z * ahead, w = this._wall;
+    if (w.n && Math.hypot(x - w.x, y - w.y, z - w.z) < every) return;
+    w.x = x; w.y = y; w.z = z; w.n++;
+    // Lobes around the line of travel, turning by the golden angle, so it rolls
+    // forward as a head of cloud and not as a ball.
+    const h = Math.hypot(f.x, f.z) || 1, rx = f.z / h, rz = -f.x / h, ux = -f.y * rz, uy = f.z * rx - f.x * rz, uz = f.y * rx;
+    for (let i = 0; i < 3; i++) {
+      const a = (w.n * 3 + i) * 2.399963, k = 0.5 + 0.5 * Math.sin(a * 5.3), off = radius * (0.42 + 0.22 * k), s = Math.sin(a) * off, q = Math.cos(a) * off;
+      this._lobe.x = x + rx * q + ux * s + f.x * radius * 0.25 * k;
+      this._lobe.y = y + uy * s + f.y * radius * 0.25 * k;
+      this._lobe.z = z + rz * q + uz * s + f.z * radius * 0.25 * k;
+      ctx.billow(this._lobe, { radius: radius * (0.95 - 0.3 * k), amount });
     }
   }
 
