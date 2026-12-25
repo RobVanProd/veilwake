@@ -415,13 +415,17 @@ export class Breach {
 export const DART = {
   // Its freshest parcel is up to a sense radius behind the thing that shed it,
   // so the target is usually a couple of hundred metres past the scent.
-  reachM: 420, freshSec: 0.6,
+  // And it needs a run at it: from any nearer there is no time to be warned.
+  reachM: 420, leastM: 240, freshSec: 0.6,
   windupSec: 0.75, speedMps: 235, maxSec: 3.4,
   contactM: 24, turn: 0.55,
   // Scent lies behind what left it: the vortices roll up this far astern.
   sternM: 28,
   alignRad: 0.35, windupMaxSec: 2.2,
   restSec: [7, 12], peelSec: 2.6,
+  // The hull turns it: its spine slides by this far to one side of the ship, and
+  // it breaks away once it is this far ahead, having crossed the bow.
+  rakeM: 9.5, rakeSec: 1.3, aheadM: 95,
 };
 
 export class Dart {
@@ -429,7 +433,7 @@ export class Dart {
     this.cfg = { ...DART, ...cfg }; this.rng = rng;
     this.phase = 'idle'; this.age = 0; this.readyAt = 0; this.count = 0;
     this.dir = vec(0, 0, 1); this._aim = vec(); this._track = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, t: 0 };
-    this._hit = false; this._v = 0;
+    this._hit = false; this._v = 0; this._off = vec(); this._axis = vec(); this._ship = vec(); this._side = 1; this._drag = 0; this._ahead = 0;
   }
   get busy() { return this.phase !== 'idle'; }
 
@@ -454,8 +458,9 @@ export class Dart {
       if (t < this.readyAt || rank(c.state) < rank(STATE.TRACKING)) return false;
       if (!c.estimate || t - (c.estimate.tSec ?? -99) > K.freshSec || !this._read(c, t)) return false;
       const p = predict(this._track, t + K.windupSec, this._aim);
-      if (vdist(p, c.position) > K.reachM) return false;
-      this.phase = 'windup'; this.age = 0; this._v = c.speed || 60; this._hit = false;
+      const run = vdist(p, c.position);
+      if (run > K.reachM || run < K.leastM) return false;
+      this.phase = 'windup'; this.age = 0; this._v = c.speed || 60; this._hit = false; this._ahead = 0;
       emit(ctx, { kind: 'windup', by: 'WakeHunter', creature: c });
     }
     if (this.phase === 'windup' || this.phase === 'dart') {
@@ -481,11 +486,14 @@ export class Dart {
         if (this._hit || this.age > K.maxSec) { this.phase = 'peel'; this.age = 0; }
       }
     } else if (this.phase === 'peel') {
-      const up = c.packIndex & 1 ? 0.5 : -0.35;
-      const side = azimuthDir(c.heading + Math.PI / 2 * (c.packIndex & 2 ? 1 : -1));
-      face(c, this.dir.x + side.x * 0.7, up, this.dir.z + side.z * 0.7, 1.1, dt, this.dir);
-      this._v = approach(this._v, 90, 1.5, dt);
-      c.strike = approach(c.strike, 0, 3, dt);
+      if (this._hit && ctx.shipPos && this.age <= K.rakeSec && this._ahead < K.aheadM) this._rake(ctx.shipPos, c, dt);
+      else {
+        const up = c.packIndex & 1 ? 0.5 : -0.35;
+        const side = azimuthDir(c.heading + Math.PI / 2 * (c.packIndex & 2 ? 1 : -1));
+        face(c, this.dir.x + side.x * 0.7, up, this.dir.z + side.z * 0.7, 1.1, dt, this.dir);
+        this._v = approach(this._v, 90, 1.5, dt);
+        c.strike = approach(c.strike, 0, 3, dt);
+      }
       if (this.age > K.peelSec) {
         this.phase = 'idle'; this.age = 0;
         this.readyAt = t + (this.rng ? this.rng.range(...K.restSec) : (K.restSec[0] + K.restSec[1]) / 2);
@@ -495,6 +503,40 @@ export class Dart {
     c.velocity.x = this.dir.x * this._v; c.velocity.y = this.dir.y * this._v; c.velocity.z = this.dir.z * this._v;
     c.position.x += c.velocity.x * dt; c.position.y += c.velocity.y * dt; c.position.z += c.velocity.z * dt;
     return true;
+  }
+
+  /**
+   * Two solid things do not pass through one another. This is contact, not
+   * sense: it happens to the animal, after it has struck, and nothing it decides
+   * depends on it. Without it the ram carried on through the hull and the pilot
+   * was given a second of the plain inside of a jaw.
+   */
+  _rake(ship, c, dt) {
+    const K = this.cfg, d = this.dir, o = this._off, a = this._axis, l = this._ship, first = this.age <= dt * 1.5;
+    if (first) vcopy(a, d);
+    else {
+      // The way the hull is going. That is what it is sliding along.
+      const vx = (ship.x - l.x) / dt, vy = (ship.y - l.y) / dt, vz = (ship.z - l.z) / dt;
+      this._drag = Math.hypot(vx, vy, vz);
+      if (this._drag > 12) { a.x = vx / this._drag; a.y = vy / this._drag; a.z = vz / this._drag; }
+    }
+    vcopy(l, ship);
+    let x = c.position.x - ship.x, y = c.position.y - ship.y, z = c.position.z - ship.z;
+    const along = x * a.x + y * a.y + z * a.z; x -= a.x * along; y -= a.y * along; z -= a.z * along;
+    // Down whichever side it was already on. Level with it, not over the roof.
+    const h = Math.hypot(a.x, a.z) || 1, sx = -a.z / h, sz = a.x / h;
+    if (first) { const s = x * sx + z * sz; this._side = Math.abs(s) > 0.3 ? Math.sign(s) : c.packIndex & 2 ? 1 : -1; }
+    o.x = sx * this._side; o.y = 0; o.z = sz * this._side;
+    if (along < 30) {
+      const out = Math.max(K.rakeM, x * o.x + z * o.z), k = 1 - Math.exp(-22 * dt);
+      c.position.x += (o.x * out - x) * k; c.position.y += (o.y * out - y) * k; c.position.z += (o.z * out - z) * k;
+    }
+    // Clear of the nose, it turns across it.
+    const w = 0.60 * smoothstep(8, 45, along);
+    face(c, a.x - o.x * w, a.y + 0.10 * w, a.z - o.z * w, 3.2, dt, d);
+    this._v = approach(this._v, (this._drag || 80) + 105, 6, dt);
+    c.strike = approach(c.strike, 0.85, 3, dt);
+    this._ahead = along;
   }
 }
 

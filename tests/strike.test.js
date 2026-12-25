@@ -157,22 +157,31 @@ function hunters(add) {
     for (let i = 0; i < 120 * 8; i++) { ship.input.throttle = 0.6; ship.step(DT); signature.update(DT, ship, systems, i * DT); }
     const p0 = ship.position, h = new WakeHunter({ position: { x: p0.x + rng.range(-30, 30), y: p0.y + rng.range(-20, 20), z: p0.z + 210 }, rng: rng.fork(2), strikes: true, pack: new WakeHunterPack({ id: seed }) });
     h.attention = 0.98; h.state = STATE.COMMITTED; h.simLevel = 'full'; h.heading = Math.PI;
-    const out = { darts: 0, hits: 0, windup: null, warn: Infinity };
+    const out = { darts: 0, hits: 0, windup: null, warn: Infinity, struck: null, close: Infinity, ahead: -Infinity }, path = [];
     for (let i = 0; i < 120 * 40; i++) {
       const t = ctx.t = 8 + i * DT; ctx.tick = i;
       const u = policy(out, t);
       ship.input.throttle = u.throttle ?? 0.6; ship.input.yaw = u.yaw || 0; ship.input.pitch = u.pitch || 0; ship.step(DT); signature.update(DT, ship, systems, t);
       h.attention = Math.max(h.attention, 0.95); h.update(DT, i, ctx);
-      for (const e of ctx.events) { if (e.kind === 'windup') out.windup = t; if (e.kind === 'dart') out.darts++; if (e.kind === 'hit') { out.hits++; out.warn = Math.min(out.warn, t - out.windup); } }
+      for (const e of ctx.events) { if (e.kind === 'windup') out.windup = t; if (e.kind === 'dart') out.darts++; if (e.kind === 'hit') { out.hits++; out.warn = Math.min(out.warn, t - out.windup); out.struck = t; path.length = 0; } }
       ctx.events.length = 0;
+      // Once it has struck: how near the ship its body comes, jaw to tail. The
+      // body is thirteen metres in front of the shoulder and the way it came.
+      if (out.struck !== null && t - out.struck < 1.2) {
+        const s = ship.position, d = h.velocity, v = Math.hypot(d.x, d.y, d.z) || 1, off = (q) => Math.hypot(q.x - s.x, q.y - s.y, q.z - s.z);
+        path.push({ ...h.position }); if (path.length > 24) path.shift();
+        if (t - out.struck > 0.14) { for (let m = 0; m <= 13; m++) out.close = Math.min(out.close, off({ x: h.position.x + d.x / v * m, y: h.position.y + d.y / v * m, z: h.position.z + d.z / v * m })); for (const q of path.slice(-12)) out.close = Math.min(out.close, off(q)); }
+        const w = ship.velocity, l = Math.hypot(w.x, w.y, w.z) || 1; out.ahead = Math.max(out.ahead, ((h.position.x - s.x) * w.x + (h.position.y - s.y) * w.y + (h.position.z - s.z) * w.z) / l);
+      }
     }
     return out;
   };
-  const sum = (p) => { const s = { darts: 0, hits: 0, warn: Infinity }; for (let i = 0; i < 8; i++) { const o = fly(p, i); s.darts += o.darts; s.hits += o.hits; s.warn = Math.min(s.warn, o.warn); } return s; };
+  const sum = (p) => { const s = { darts: 0, hits: 0, warn: Infinity, close: Infinity, ahead: Infinity }; for (let i = 0; i < 8; i++) { const o = fly(p, i); if (o.hits) { s.close = Math.min(s.close, o.close); s.ahead = Math.min(s.ahead, o.ahead); } s.darts += o.darts; s.hits += o.hits; s.warn = Math.min(s.warn, o.warn); } return s; };
   const straight = sum(() => ({}));
   const weave = sum((o, t) => (o.windup !== null && t - o.windup < 3 ? { throttle: 0.2, yaw: Math.floor(o.windup) & 1 ? 1 : -1, pitch: 0.8 } : {}));
   const say2 = (s) => `${s.hits} hits in ${s.darts} darts, warning ≥ ${f(s.warn, 2)} s`;
   add('a Wake Hunter rams a ship that holds its line', straight.darts > 0 && straight.hits / straight.darts >= 0.5, '≥ half of darts land', say2(straight));
+  add('having hit it goes past the hull and not through it', straight.close > 5 && straight.ahead > 40, 'spine never within 5 m, and out in front of it', `nearest ${f(straight.close, 1)} m, ${f(straight.ahead, 0)} m ahead`);
   add('breaking off the line when it winds up throws it', weave.darts > 0 && weave.hits / weave.darts <= 0.25, '≤ a quarter land', say2(weave));
 }
 
