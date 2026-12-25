@@ -442,7 +442,9 @@ export class Kit {
 
   /** Vertex and index arrays for one layer. */
   build(layer) {
-    const ps = this.patches.filter((p) => p.layer === layer), A = this.atlas;
+    // Whatever moves goes last, so that a pass which cannot move it can stop short of it.
+    const all = this.patches.filter((p) => p.layer === layer), ps = [...all.filter((p) => p.part === 0), ...all.filter((p) => p.part !== 0)], A = this.atlas;
+    let fixed = 0;
     let nv = 0, ni = 0;
     for (const p of ps) { nv += p.nu * p.nv; ni += (p.nu - 1) * (p.nv - 1) * 6; }
     const position = new Float32Array(nv * 3), normal = new Int16Array(nv * 4), tangent = new Int8Array(nv * 4);
@@ -451,6 +453,7 @@ export class Kit {
     let v = 0, k = 0;
     ps.forEach((p, pi) => {
       const { nu, nv: nw } = p, base = v;
+      if (p.part === 0) fixed = -1; else if (fixed < 0) fixed = k;
       // Winding: ask the first cell with any area whether it agrees with N.
       let sign = 0;
       const q = (i) => [p.P[i * 3], p.P[i * 3 + 1], p.P[i * 3 + 2]];
@@ -489,7 +492,7 @@ export class Kit {
         if (sign >= 0) { tri(a, b, c); tri(a, c, d); } else { tri(a, c, b); tri(a, d, c); }
       }
     });
-    return { position, normal, tangent, uv, uv1, info, index: index.slice(0, k), patchOf: patchOf.slice(0, k / 3), patches: ps, vertices: nv, triangles: k / 3 };
+    return { position, normal, tangent, uv, uv1, info, index: index.slice(0, k), patchOf: patchOf.slice(0, k / 3), patches: ps, vertices: nv, triangles: k / 3, fixed: fixed < 0 ? k : fixed };
   }
 
   /**

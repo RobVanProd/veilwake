@@ -17,7 +17,7 @@
 // The cabin never changes shape, so how light gets around inside it is a fact
 // that can be worked out once. tools/bake_cockpit.mjs path-traces it: for each
 // texel, what fraction of each direction of sky arrives straight through the
-// windows, what arrives after bouncing off this paint and that leather, and what
+// windows, what arrives after bouncing off this paint and that steel, and what
 // each lamp and screen contributes. Every frame, the pipeline measures the light
 // actually around the ship, clouds and lightning and creatures included, and the
 // surface shader multiplies the two. So a Lantern to port lights the port wall,
@@ -224,9 +224,16 @@ export class Cockpit {
     this.inst = new THREE.Mesh(this._geometry(inst), this.instMat);
     this.glass = new THREE.Mesh(this._geometry(glass), this.glassMat);
     [this.surf, this.inst, this.glass].forEach((m, i) => { m.frustumCulled = false; m.renderOrder = i; m.matrixAutoUpdate = false; m.updateMatrix(); this.group.add(m); });
-    this.surf.onBeforeRender = (renderer, scene, camera) => this._beforeDraw(renderer, scene, camera);
     // The pipeline lays the interior's depth into the world with one override
-    // material. Glass must not be in it, or the volume would stop at the panes.
+    // material, which knows nothing of moving parts: a box that has swung away
+    // would leave a black hole in the sky where it used to hang. They are last in
+    // the index, so that pass stops short of them, and they are drawn over the
+    // cloud like the rest. Glass must not be in it at all, or the volume would
+    // stop at the panes.
+    this.surf.onBeforeRender = (renderer, scene, camera, geometry) => {
+      geometry.drawRange.count = Infinity; this._beforeDraw(renderer, scene, camera);
+      if (scene && scene.overrideMaterial) geometry.drawRange.count = surf.fixed;
+    };
     this.glass.onBeforeRender = (r, scene, c, geometry) => { geometry.drawRange.count = scene && scene.overrideMaterial ? 0 : Infinity; };
   }
 

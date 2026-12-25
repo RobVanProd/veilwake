@@ -140,6 +140,10 @@ export async function run(GAME = null) {
     ok('the screens face the pilot', off.every((a) => a < 40), 'each within 40 degrees', off.map((a) => a.toFixed(0)).join(' '));
     ok('drawn for the field of view she cruises at', Math.abs(CRUISE_FOV - 65.31) < 0.05, '65.3 at 58 m/s', CRUISE_FOV.toFixed(2));
   }
+  { // The depth prepass cannot move the moving parts, so it has to be able to leave them out.
+    const { index, info, fixed } = model.surf; let bad = 0, moving = 0; for (let i = 0; i < index.length; i++) { const m = info[index[i] * 4 + 2] !== 0; if (m) moving++; if (m !== (i >= fixed)) bad++; }
+    ok('moving parts are last in the index', bad === 0 && moving > 0, 'everything after `fixed`, nothing before', `${bad} out of place, ${moving / 3} triangles move`);
+  }
   const tris = model.surf.triangles + model.inst.triangles + model.glass.triangles;
   ok('triangle budget', tris < 250000, '< 250k', tris);
   ok('openings are convex and wind the right way', OPENINGS.every((o) => o.pts.every((p, i) => { const n = o.pts.length, q = o.pts[(i + 1) % n], r = o.pts[(i + 2) % n]; return (q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0]) > 0; })), 'yes', 'checked');

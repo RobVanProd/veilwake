@@ -2,7 +2,7 @@
 //
 //   SURF_VERT / SURF_FRAG   everything solid; with INST defined, also every
 //                           instrument face, placard, lamp and screen
-//   GLASS_VERT / GLASS_FRAG watch-glasses and window panes: reflections only
+//   GLASS_VERT / GLASS_FRAG display glass and window panes: reflections only
 //   SHADOW_*                the cabin seen from a luminary
 //
 // Light arrives five ways and they are summed, not blended:
@@ -10,7 +10,7 @@
 //   sky, first hit   nine baked coefficients dotted with the light probe
 //   sky, bounced     baked colour times the probe's mean, tilted by three more
 //   luminaries       a shadow map each; their bounce is folded into the probe
-//   lamps, screens   six baked scalars times whatever each group is emitting
+//   lamps, screens   eight baked scalars times whatever each group is emitting
 //   mirrors          the probe again, seen through the actual window openings
 
 import { ENV_GLSL } from '../../render/shaders/frame.glsl.js';
