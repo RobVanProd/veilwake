@@ -409,8 +409,12 @@ const SURFACE = /* glsl */`
     // What hides it. Things that live in the dark below things that have eyes
     // light themselves to match what is behind them. Each limb is matched by its
     // own light and the rest by all of them, so as the lights go out it arrives.
-    float hide = (kind == 4 ? vGlow.x : uLit) * 0.94 * (1.0 - min(uFlash * 3.0, 1.0));
-    s.emit += behind(rd) * hide * 0.62; s.coat *= 1.0 - hide; s.albedo *= 1.0 - hide; s.inside *= 1.0 - hide; s.f0 *= 1.0 - hide; s.rough = mix(s.rough, 1.0, hide);
+    float hide = (kind == 4 ? vGlow.x : uLit) * 0.93 * (1.0 - min(uFlash * 3.0, 1.0));
+    // It is good at this and not perfect: the skin does it in patches, and it
+    // cannot do anything about its own undersides. Against a bright cloud that is
+    // enough. Against a dark one there is something there, and it is round.
+    float patches = 0.86 + 0.28 * detail3(vRest / 7.0, normalize(vRestN + 1e-5), D_FLESH).h, form = (0.46 + 0.16 * smoothstep(-0.7, 0.9, s.N.y)) * mix(0.8, 1.0, s.ao);
+    s.emit += env_radiance(uEnvFromWorld * rd, 0.10) * 0.5 * hide * form * patches; s.coat *= 1.0 - hide; s.albedo *= 1.0 - hide; s.inside *= 1.0 - hide; s.f0 *= 1.0 - hide; s.rough = mix(s.rough, 1.0, hide);
     if (uFlash > 0.001) {
       float fres = pow(1.0 - max(dot(s.N, s.V), 0.0), 2.0), thin = kind == 2 || web ? 1.0 : 0.35;
       vec3 e = vec3(0.0);
