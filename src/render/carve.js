@@ -157,16 +157,34 @@ export class CarveVolume {
    *
    * @param {{x,y,z}} a  mass space
    * @param {{x,y,z}} b
-   * @param {{radius:number, amount?:number, pile?:number, taper?:number}} o
+   * `lobes` is how far from round the hole is, as a fraction of its radius. Looking
+   * down a tunnel you see the narrowest it gets in each direction, and noise that
+   * differs from slice to slice averages that to a perfect circle whatever its
+   * size: it was measured at 2 % out of round with the wall six metres rough. So
+   * the shape is in the bore, and turns slowly along it.
+   *
+   * @param {{radius:number, amount?:number, pile?:number, taper?:number, lobes?:number}} o
    *   `amount` up to 2. The visible wall sits where the profile crosses about
    *   0.48, and one unit heals in CARVE.HEAL seconds, so amount sets lifetime.
    *   `taper` scales the radius at `b`.
    */
-  capsule(a, b, { radius, amount = 1, pile = 0.6, taper = 1 }) {
+  capsule(a, b, { radius, amount = 1, pile = 0.6, taper = 1, lobes = 0 }) {
     const RIM = pile > 0 ? 1.5 : 1;
-    const reach = radius * RIM * Math.max(1, taper);
+    const reach = radius * RIM * Math.max(1, taper) * (1 + lobes);
     const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
     const L2 = dx * dx + dy * dy + dz * dz;
+    // Across the bore: level, and square to that. A bore straight up has no level.
+    let ux = 0, uz = 0, vx = 0, vy = 0, vz = 0;
+    const flat = Math.hypot(dx, dz), shaped = lobes > 0 && flat > 1e-3, far2 = (RIM * (1 + lobes)) ** 2;
+    if (shaped) {
+      const L = Math.sqrt(L2);
+      ux = -dz / flat; uz = dx / flat;
+      vx = -uz * dy / L; vy = (uz * dx - ux * dz) / L; vz = ux * dy / L;
+    }
+    // A function of where it is, so that one stamp meets the next.
+    const turn = (a.x * 0.7 + a.y * 0.4 + a.z * 0.6) * 0.0022;
+    const c2 = Math.cos(turn), s2 = Math.sin(turn), c3 = Math.cos(1 - turn * 1.7), s3 = Math.sin(1 - turn * 1.7);
+    const c5 = Math.cos(2 + turn * 2.3), s5 = Math.sin(2 + turn * 2.3);
     const lo = (p, q) => Math.floor((Math.min(p, q) - reach) / CELL - 0.5);
     const hi = (p, q) => Math.ceil((Math.max(p, q) + reach) / CELL - 0.5);
     const x0 = lo(a.x, b.x), x1 = hi(a.x, b.x);
@@ -196,7 +214,16 @@ export class CarveVolume {
                 u = u < 0 ? 0 : u > 1 ? 1 : u;
                 const ex = px - dx * u, ey = py - dy * u, ez = pz - dz * u;
                 const r = radius * (1 + (taper - 1) * u);
-                const q2 = (ex * ex + ey * ey + ez * ez) / (r * r);
+                const e2 = ex * ex + ey * ey + ez * ez;
+                let q2 = e2 / (r * r);
+                if (q2 >= far2) continue;
+                if (shaped && q2 > 0.04) {
+                  const k = 1 / Math.sqrt(e2), c = (ex * ux + ez * uz) * k, s = (ex * vx + ey * vy + ez * vz) * k;
+                  const a2 = c * c - s * s, b2 = 2 * c * s, a3 = a2 * c - b2 * s, b3 = a2 * s + b2 * c;
+                  const a5 = a2 * a3 - b2 * b3, b5 = a2 * b3 + b2 * a3;
+                  const m = 1 + lobes * (0.45 * (a2 * c2 - b2 * s2) + 0.33 * (a3 * c3 - b3 * s3) + 0.22 * (a5 * c5 - b5 * s5));
+                  q2 /= m * m;
+                }
                 if (q2 >= RIM * RIM) continue;
                 if (id < 0) id = this._claim(Bx, By, Bz);
                 const o = mod(i, NX) + row;
@@ -447,9 +474,9 @@ export class ShipWake {
     const amount = Math.min(c.amount + speed * c.amountPerSpeed, c.amountMax);
     const a = this._a, b = this._b;
     if (l.has) { a.x = l.x; a.y = l.y; a.z = l.z; } else { a.x = p.x; a.y = p.y; a.z = p.z; }
-    vol.capsule(a, p, { radius, amount, pile: 0.75 });
+    vol.capsule(a, p, { radius, amount, pile: 0.75, lobes: 0.26 });
     b.x = p.x + v.x * c.lead; b.y = p.y + v.y * c.lead; b.z = p.z + v.z * c.lead;
-    vol.capsule(p, b, { radius, amount, pile: 0, taper: 0.45 });
+    vol.capsule(p, b, { radius, amount, pile: 0, taper: 0.45, lobes: 0.26 });
     l.x = p.x; l.y = p.y; l.z = p.z; l.has = true;
     return true;
   }

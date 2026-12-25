@@ -563,7 +563,7 @@ export class Director {
         const u = k / 5, l = u * 720, side = (u * u - 0.1) * 170;
         pts.push({ x: this._trace.x + sx * l + sz * side, y: p.y + u * 60 - 10, z: this._trace.z + sz * l - sx * side });
       }
-      cl.bore(pts, { radius: 105, amount: 1.8, pile: 0.8 });
+      cl.bore(pts, { radius: 105, amount: 1.8, pile: 0.8, lobes: 0.18 });
     }
   }
   distanceToTrace() {

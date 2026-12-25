@@ -101,6 +101,16 @@ export function run(GAME) {
   const shut = sight();
   check('and leaves a line of sight straight back to the ship', shut < 0.02 && open > 0.9 && side > 0,
     `opaque without it (${f3(shut)})`, f3(open));
+  // Down a tunnel you see the narrowest it gets in each direction, so roughness
+  // that differs from slice to slice comes out as a perfect circle. What makes it
+  // look torn and not drilled has to still be there, the same way up, further on.
+  V.reset(); fly(130);
+  const outline = (x) => { const R = []; for (let k = 0; k < 24; k++) { const a = k / 24 * Math.PI * 2; let r = 10; while (r < 110 && C.holeAt(p.x + x, p.y + Math.sin(a) * r, p.z + Math.cos(a) * r) > 0.48) r += 1; R.push(r); } return R; };
+  const here = outline(120), on = outline(240), mean = (v) => v.reduce((q, r) => q + r, 0) / v.length, mh = mean(here), mo = mean(on);
+  const out = Math.sqrt(mean(here.map((r) => (r - mh) ** 2))) / mh, alike = mean(here.map((r, k) => (r - mh) * (on[k] - mo))) / Math.sqrt(mean(here.map((r) => (r - mh) ** 2)) * mean(on.map((r) => (r - mo) ** 2)));
+  check('the hole is torn and not drilled', out > 0.06 && alike > 0.5, 'over 6% out of round, and alike 120 m apart', `${(out * 100).toFixed(1)}%, correlation ${alike.toFixed(2)}`);
+  V.reset();
+
   // The hole must not blind the ship to the cloud it is in. For a while it did:
   // the exhaust stopped cooling in vapour and the wake stopped thickening, and
   // nothing failed, because the hull reads clear air wherever it goes.

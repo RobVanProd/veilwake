@@ -224,11 +224,11 @@ function weatherWarp(px, py, pz) {
 /** Scratch for _hole. */
 const HOLE = { x: 0, y: 0 };
 
-/** Mirror of vw_carveKeep. */
-function carveKeep(hole, n) {
-  const c = hole.x + (n - 0.5) * 0.62 * smoothstep(0, 0.30, hole.x);
-  return (1 - smoothstep(0.40, 0.56, c)) * (1 + Math.min(hole.y, 0.5) * 2.2);
+/** Mirrors of vw_carveKeep and vw_carvePile. */
+function carveKeep(hole, n, puff) {
+  return 1 - smoothstep(0.36, 0.60, hole + clamp((n - 0.5) * 1.0 - puff * 3.0, -0.31, 0.60) * smoothstep(0, 0.30, hole));
 }
+const carvePile = (pile, puff) => 1 + Math.min(pile, 0.5) * 2.2 * clamp(1 + puff * 7, 0, 2);
 
 const remapG = (v, lo, hi) => clamp01((v - lo) / Math.max(hi - lo, 1e-5));
 
@@ -1010,13 +1010,16 @@ export class CloudSystem {
 
     if (!hole) hole = this._hole(px, py, pz);
     const holed = hole.x > 0 || hole.y > 0;
-    if (hole.x > 0.88) return 0;
+    if (hole.x > 0.92) return 0;
 
     const lobes = Math.min(detailLod * 4, 1) * this.fieldUniforms.uLobe.value.x;
+    let tear = 0;
     if (lobes > 0) {
       const inv = this.fieldUniforms.uLobe.value.y, a = f.shapeAdvect;
       sample3D(this.detail, (pz + a[2]) * inv, (px + a[0]) * inv, (py + a[1]) * inv, D);
-      d = remapG(d, (1 - (D[0] * 0.50 + D[1] * 0.33 + D[2] * 0.17)) * lobes * (1 - smoothstep(0.55, 1, d)), 1);
+      const puff = D[0] * 0.50 + D[1] * 0.33 + D[2] * 0.17, m = this.fieldUniforms.uDetailMean.value;
+      tear = puff - (m.x * 0.50 + m.y * 0.33 + m.z * 0.17);
+      d = remapG(d, (1 - puff) * lobes * (1 - smoothstep(0.55, 1, d)), 1);
       if (d <= 0) return 0;
     }
 
@@ -1027,13 +1030,14 @@ export class CloudSystem {
         (pz + f.detailAdvect[2]) * f.invDetail, D);
       let dfbm = D[0] * 0.625 + D[1] * 0.25 + D[2] * 0.125;
       dfbm = lerp(dfbm, D[3], 0.30);
-      if (holed) d = Math.min(d * carveKeep(hole, lerp(wfbm, dfbm, Math.min(detailLod, 1))), 1);
+      if (holed) d *= carveKeep(hole.x, lerp(wfbm, dfbm, Math.min(detailLod, 1)), tear);
       const e = lerp(dfbm, 1 - dfbm, clamp01(h * 4));
       const k = f.erosion * detailLod * (1 - smoothstep(0.30, 0.85, d)) * (1 - soft * 1.5);
       d = remapG(d, e * Math.max(k, 0), 1.0);
     } else if (holed) {
-      d = Math.min(d * carveKeep(hole, wfbm), 1);
+      d *= carveKeep(hole.x, wfbm, tear);
     }
+    if (hole.y > 0) d = Math.min(d * carvePile(hole.y, tear), 1);
     return d * f.densityScale;
   }
 
@@ -1104,7 +1108,7 @@ export class CloudSystem {
         // Joined to the previous segment unless the creature lifted in between.
         const near = n > 0 && Math.hypot(f.x[i] - p.x, f.y[i] - p.y, f.z[i] - p.z) < f.spacingM * 2.5;
         const from = near ? { x: f.x[i], y: f.y[i], z: f.z[i] } : p;
-        this.bore([from, p], { radius: f.radiusM * 1.14, amount: 2.0, pile: 1.0 });
+        this.bore([from, p], { radius: f.radiusM * 1.14, amount: 2.0, pile: 1.0, lobes: 0.14 });
       }
       this._bored.set(f, { epoch: f.epoch, total: f.total });
     }

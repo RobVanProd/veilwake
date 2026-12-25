@@ -191,9 +191,21 @@ bool vw_possible(vec3 p, float soft) {
 // displaced by the cloud's own noise, not a multiplier: a multiplier gives a
 // smooth grey tube, and this gives a wall with billows and torn edges, because
 // where the wall *is* is decided by the same noise the cloud is made of.
-float vw_carveKeep(vec2 hole, float n) {
-  float c = hole.x + (n - 0.5) * 0.62 * smoothstep(0.0, 0.30, hole.x);
-  return (1.0 - smoothstep(0.40, 0.56, c)) * (1.0 + min(hole.y, 0.5) * 2.2);
+//
+// n is the fine noise and puff the billows a hundred metres across, less their
+// mean. The fine noise alone moves the wall six metres on a hole of sixty, which
+// is a drilled hole with a rough edge; the billows are what tear it. The clamp is
+// what lets vw_density stop early: a hole deeper than 0.92 stays one.
+float vw_carveKeep(float hole, float n, float puff) {
+  float tear = clamp((n - 0.5) * 1.0 - puff * 3.0, -0.31, 0.60);
+  return 1.0 - smoothstep(0.36, 0.60, hole + tear * smoothstep(0.0, 0.30, hole));
+}
+
+// What was pushed out of the hole, heaped round it: in lumps, not in a ring.
+// Applied after the erosion, which leaves dense cloud alone and so turned a
+// collar thickened before it into a smooth white tyre.
+float vw_carvePile(float pile, float puff) {
+  return 1.0 + min(pile, 0.5) * 2.2 * clamp(1.0 + puff * 7.0, 0.0, 2.0);
 }
 
 // How close the sample is to the eye, 1 to 0. Set by the march before it asks.
@@ -256,9 +268,9 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   if (!pushed) hole = vw_hole(p);
   bool holed = hole.x > 0.0 || hole.y > 0.0;
   // Nothing displaces a hole deeper than this back into being cloud.
-  if (hole.x > 0.88) return 0.0;
+  if (hole.x > 0.92) return 0.0;
 
-  float lobes = max(min(detailLod * 4.0, 1.0), vw_lobes) * uLobe.x;
+  float lobes = max(min(detailLod * 4.0, 1.0), vw_lobes) * uLobe.x, tear = 0.0;
   if (lobes > 0.0) {
     // The octaves between the body, whose smallest cell is 256 m, and the fine
     // texture, whose largest is 64. Without them a cloud was a smooth mass with a
@@ -266,6 +278,7 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
     // texture, and riding with the body, because it is the body.
     vec4 l = vw_octaves(texture(uDetail, (p.zxy + uShapeAdvect.zxy) * uLobe.y), vec3(256.0, 128.0, 64.0));
     float puff = l.r * 0.50 + l.g * 0.33 + l.b * 0.17;
+    tear = puff - dot(uDetailMean.rgb, vec3(0.50, 0.33, 0.17));
     d = vw_remap(d, (1.0 - puff) * lobes * (1.0 - smoothstep(0.55, 1.0, d)), 1.0);
     if (d <= 0.0) return 0.0;
   }
@@ -274,7 +287,7 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
     vec4 dt = vw_octaves(texture(uDetail, (p + uDetailAdvect) * uPeriodInv.y), vec3(64.0, 32.0, 16.0));
     float dfbm = dt.r * 0.625 + dt.g * 0.25 + dt.b * 0.125;
     dfbm = mix(dfbm, dt.a, 0.30);
-    if (holed) d = min(d * vw_carveKeep(hole, mix(wfbm, dfbm, min(detailLod, 1.0))), 1.0);
+    if (holed) d *= vw_carveKeep(hole.x, mix(wfbm, dfbm, min(detailLod, 1.0)), tear);
     // Inverting the erosion pattern with height gets two silhouettes from one
     // texture. The Worley channels are 1 at their feature points, so taking away
     // 1 - dfbm leaves a round puff standing at each: cauliflower, for the tops.
@@ -299,8 +312,9 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
       d = vw_remap(d, (1.0 - mf) * m * (1.0 - smoothstep(0.35, 0.9, d)), 1.0);
     }
   } else if (holed) {
-    d = min(d * vw_carveKeep(hole, wfbm), 1.0);
+    d *= vw_carveKeep(hole.x, wfbm, tear);
   }
+  if (hole.y > 0.0) d = min(d * vw_carvePile(hole.y, tear), 1.0);
 
   return d * uDensityScale;
 }
