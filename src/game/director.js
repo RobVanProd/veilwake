@@ -30,7 +30,8 @@
 // who is told what to press has been given a task; one who is told what is true
 // has been given a situation.
 
-import { STATE, STATE_ORDER, Listener, Lantern, WakeHunter, Choir } from './creatures/index.js';
+import { STATE, STATE_ORDER, RNG_TAG, Listener, Lantern, WakeHunter, WakeHunterPack, Choir } from './creatures/index.js';
+import { Rng } from '../core/rng.js';
 
 const rank = (s) => STATE_ORDER.indexOf(s);
 
@@ -44,6 +45,7 @@ export const OUTCOME = { RUNNING: 'running', TAKEN: 'taken', ESCAPED: 'escaped' 
  * `done`   — the measurement that advances it.
  * `fail`   — optional, per-beat, beyond the global one.
  * `say`    — captions, each shown once, gated on their own measurement.
+ * `acts`   — staging, each done once, at a time into the beat.
  */
 export const BEATS = [
   {
@@ -81,11 +83,12 @@ export const BEATS = [
     title: 'TRACE',
     minSeconds: 8,
     // The first evidence: a corridor of cleared air, hundreds of metres wide,
-    // that nothing in the weather could have made. It is placed across the
-    // player's actual heading rather than at a fixed point, so it is found by
-    // flying rather than by navigating to a marker.
+    // that nothing in the weather could have made. It is bored through whatever
+    // cloud lies nearest the player's actual heading rather than at a fixed
+    // point, so it is found by flying rather than by navigating to a marker,
+    // and it can be flown down.
     enter(g) {
-      g.placeTraceAhead(3200);
+      g.placeTraceAhead(1500);
       g.markDistance();
       g.setCreatureEnabled(false);
       // A Lantern, far off to one side. §10.2 calls it "a beautiful thing at
@@ -106,25 +109,34 @@ export const BEATS = [
     // begins, and a ship that turns — or simply drifts on a 15 m/s crosswind at
     // low throttle — can miss the window entirely and strand the run. A beat
     // that can become unreachable is a beat that will, eventually, to somebody.
-    done: (g) => g.distanceToTrace() < 900 || g.distanceSinceMark() > 5200,
+    done: (g) => g.distanceToTrace() < 260 || g.distanceSinceMark() > 5200,
   },
   {
     key: 'quiet',
     title: 'THE QUIET',
-    minSeconds: 12,
+    minSeconds: 26,
     // It calls, and it is far away. The Listener has a voice on a 40–90 s cycle;
     // here it is made to call once, deliberately, so the player hears the sound
     // before they ever meet the thing that makes it.
+    //
+    // Then they meet it. Everything stops, and two hundred and forty metres of
+    // animal comes out of one wall of cloud and goes into another across the
+    // bow. It is not attacking and it does not know they are there: this is the
+    // beat that shows the player what the silence means before it is pointed at
+    // them.
     enter(g) {
       g.setCreatureEnabled(true);
       g.placeCreatureAhead(9000);
       g.forceCall();
     },
     say: [
-      { at: 1.0, text: '' },
       { at: 3.0, text: 'something answered' },
+      { at: 9.5, text: 'it did not see you. it does not see', after: 'act' },
     ],
-    done: (g, t) => t > 12,
+    // Held until there is something to see it through, because this is the one
+    // time the player gets to look at it, and for no longer than they will wait.
+    acts: [{ at: 9.0, by: 24.0, when: (g) => g.clearAhead(420), do: (g) => g.stageBreach(250) }],
+    done: (g, t) => t > 14 && g._acted > 0 && !g.striking() && g.sinceAct() > 11,
   },
   {
     key: 'heard',
@@ -138,6 +150,7 @@ export const BEATS = [
       // Close, and off to one side, so the ship flies past it rather than
       // through it — see placeCreatureAhead for why both numbers matter.
       g.placeCreatureAhead(1300, 340);
+      g.holdStrikes(6);
       // It starts partway up the ladder because it has genuinely been hearing
       // an approaching noise since the previous beat: the player has been flying
       // under power for the best part of a minute and the previous beat is
@@ -174,7 +187,7 @@ export const BEATS = [
     say: [
       { at: 0.0, text: 'it is closer' },
       { at: 4.0, text: 'CUT ENGINES — Z' },
-      { at: 12.0, text: 'thick cloud will hide the rest of you' },
+      { at: 16.0, text: 'SOUND BUOY READY — G' },
     ],
     // It has to actually lose you, and you have to actually be quiet. Neither
     // alone will do: staying loud somewhere safe leaves it interested, and going
@@ -195,11 +208,14 @@ export const BEATS = [
       // §10.3's line is "against the Wake Hunter, running is what gets you
       // caught", because speed is what writes the trail it follows. Meeting it
       // immediately after learning to hide is the point.
+      const pack = new WakeHunterPack({ id: g.attempts });
       for (let i = 0; i < 4; i++) {
-        g.spawn('WakeHunter', 900 + i * 120, -300 + i * 190, { dy: -40 + i * 25 });
+        g.spawn('WakeHunter', 900 + i * 120, -300 + i * 190, { dy: -40 + i * 25, pack });
       }
       g.setCreatureEnabled(true);
-      g.placeCreatureAhead(700, 180);
+      g.placeCreatureAhead(1500, 420);
+      g.holdStrikes(9);
+      g.turnSky(1);
       // Near the top of the ladder on arrival. Measured, one close pass at a
       // relaxed throttle is worth about +0.1 attention, so a beat that wants
       // COMMITTED at 0.92 cannot start at 0.62 and hope — a ship at 100 m/s
@@ -226,10 +242,12 @@ export const BEATS = [
       { at: 0.0, text: 'RUN' },
       { at: 6.0, text: 'it is faster than you in a straight line' },
     ],
-    // Escape is by breaking its attention, not by winning a race — the Listener
-    // makes 20 m/s committed against the ship's ~100, so a pure sprint always
-    // works and would teach nothing. Requiring de-escalation means the player
-    // has to stop being worth following.
+    // Escape is by breaking its attention, not by winning a race. That caption
+    // was a lie for a long time: the Listener made 20 m/s committed against the
+    // ship's hundred. A lunge is three times the ship's speed and lands on the
+    // line the ship was flying, so a straight sprint is now the one thing that
+    // is certain not to work. Requiring de-escalation means the player has to
+    // stop being worth following.
     done: (g) => rank(g.creatureState()) <= rank(STATE.SEARCHING) && g.creatureRange() > 3500,
   },
   {
@@ -239,6 +257,7 @@ export const BEATS = [
     enter(g) {
       g.markDistance();
       g.setCreatureEnabled(false);
+      g.turnSky(0);
       // A Choir on the way out. It never hunts and never commits — it repeats
       // what it has heard, and its echoes draw other creatures to somewhere you
       // are not. Placed last because §10.4's payoff is a player who has already
@@ -258,6 +277,9 @@ export const BEATS = [
 
 const DEFAULTS = {
   /**
+   * Taken when the hull goes; see encounter.js. What follows only applies to a
+   * director running without one, which nowadays means a test.
+   *
    * Taken when a committed creature holds within `takenRange` for `graceSec`.
    *
    * These numbers took measuring, and the first pair were unreachable. Being
@@ -281,7 +303,9 @@ const DEFAULTS = {
 };
 
 export class Director {
-  constructor({ clouds, creatures, signature, systems, ship, controls, rng = Math.random, opts = {} }) {
+  constructor({ clouds, creatures, signature, systems, ship, controls, encounter = null, creatureCtx = null, rng = Math.random, opts = {} }) {
+    this.encounter = encounter;
+    this.creatureCtx = creatureCtx || { t: 0, events: null };
     this.clouds = clouds;
     this.creatures = creatures;
     this.signature = signature;
@@ -353,7 +377,11 @@ export class Director {
     if (!Ctor) return null;
     // Carving is opt-in on the creature so contract tests can pin one behaviour
     // at a time; in a real world an enormous animal always leaves a corridor.
-    const c = new Ctor({ position: at, seed, carving: true, ...opts });
+    //
+    // The stream matters. This passed `seed`, which no creature reads, so every
+    // animal ever spawned ran with no random stream at all: identical, and
+    // incapable of the false positives half the roster is balanced around.
+    const c = new Ctor({ position: at, rng: new Rng(seed).fork(RNG_TAG.BEHAVIOUR), carving: true, strikes: true, ...opts });
     this.creatures.add(c);
     this._spawned.push(c);
     return c;
@@ -454,12 +482,89 @@ export class Director {
     c.dormant = false;
   }
 
+  striking() { const c = this._c(); return !!(c && c.strikes && c.strikes.busy); }
+  sinceAct() { return this.beatTime - this._actedAt; }
+
+  /** Whether the air in front of the glass is thin enough to see `m` through. */
+  clearAhead(m) {
+    const p = this.ship.position, v = this.ship.velocity, cl = this.clouds;
+    if (!cl.densityAt) return true;
+    // Where the ship will be when it comes, not where it is.
+    let s = 0;
+    for (let i = 0; i < 6; i++) { const k = 6.5 + (m * (i + 0.5) / 6) / Math.max(this.ship.speed, 40); s += cl.densityAt(p.x + v.x * k, p.y + v.y * k * 0.6, p.z + v.z * k); }
+    return s / 6 < 0.05;
+  }
+
+  /** Nothing lunges for the first `sec` of a beat, so its opening can be read. */
+  holdStrikes(sec) {
+    const c = this._c();
+    if (c && c.strikes) c.strikes.readyAt = Math.max(c.strikes.readyAt, this.creatureCtx.t + sec);
+  }
+
+  /**
+   * The Listener across the bow, `ahead` metres off, out of whichever side has
+   * more cloud to hide it. Aimed at where the ship will be, not where it is.
+   */
+  stageBreach(ahead) {
+    const c = this._c(); if (!c || !c.strikes) return;
+    const p = this.ship.position, f = this.ship.forward, v = this.ship.velocity;
+    const REACH = 880, HUSH = 2.2, T = HUSH + c.strikes.cfg.swellSec + REACH / c.strikes.cfg.lungeMps + 0.3;
+    const fl = Math.hypot(f.x, f.z) || 1, fx = f.x / fl, fz = f.z / fl;
+    // Read live: the ship goes on flying while the thing winds up.
+    const through = (s) => ({ x: p.x + v.x * s + fx * ahead, y: p.y + v.y * s * 0.6 + 14, z: p.z + v.z * s + fz * ahead });
+    const at = through(T);
+    let best = null, most = -1;
+    for (const side of [-1, 1]) {
+      // Slightly from ahead, so it is coming across and toward rather than away.
+      const from = { x: at.x + (-fz * side) * REACH * 0.96 + fx * REACH * 0.28, y: at.y - 150, z: at.z + (fx * side) * REACH * 0.96 + fz * REACH * 0.28 };
+      const d = this.clouds.densityAt ? this.clouds.densityAt(from.x, from.y, from.z) + this.clouds.densityAt((from.x + at.x) / 2, (from.y + at.y) / 2, (from.z + at.z) / 2) : 0;
+      if (d > most) { most = d; best = from; }
+    }
+    c.strikes.stage(c, this.creatureCtx, best, through, { hush: HUSH });
+    c.home = { x: at.x, y: at.y, z: at.z };
+  }
+
+  /**
+   * The ember comes up for the hunt and goes down when it is over. Off the bow
+   * rather than behind, because what is coming comes from ahead, and it should
+   * come as a shape in front of the light.
+   */
+  turnSky(to) {
+    const sky = this.clouds.sky, f = this.ship.forward;
+    if (sky && sky.cue) sky.cue(this.clouds.time, to, to ? Math.atan2(f.x, -f.z) + 0.42 : null);
+  }
+
   primeAttention(a) { const c = this._c(); if (c) c.attention = a; }
   forceCall() { const c = this._c(); if (c && c._voice) { try { c._voice(0); } catch { /* optional */ } } }
 
+  /**
+   * An old tunnel, through the thickest cloud near the way the player is going.
+   *
+   * For most of this project's life the caption said something came through here
+   * and nothing had. It is bored as the player arrives and it is already healing.
+   */
   placeTraceAhead(d) {
-    const p = this.ship.position, f = this.ship.forward;
-    this._trace = { x: p.x + f.x * d, y: p.y, z: p.z + f.z * d };
+    const p = this.ship.position, f = this.ship.forward, cl = this.clouds;
+    const base = Math.atan2(f.x, f.z);
+    let best = { a: base, r: d, s: -1 };
+    if (cl.densityAt) for (let i = -3; i <= 3; i++) for (const r of [d * 0.6, d * 0.8, d]) {
+      const a = base + i * 0.16, sx = Math.sin(a), sz = Math.cos(a);
+      let s = 0;
+      for (let k = -2; k <= 2; k++) s += cl.densityAt(p.x + sx * (r + k * 130), p.y, p.z + sz * (r + k * 130));
+      s = s / 5 - Math.abs(i) * 0.03;
+      if (s > best.s) best = { a, r, s };
+    }
+    const sx = Math.sin(best.a), sz = Math.cos(best.a);
+    this._trace = { x: p.x + sx * best.r, y: p.y, z: p.z + sz * best.r };
+    if (cl.bore) {
+      const pts = [];
+      // Bent, because an animal made it. Its mouth faces the player.
+      for (let k = -5; k <= 5; k++) {
+        const u = k / 5, l = u * 720, side = (u * u - 0.1) * 170;
+        pts.push({ x: this._trace.x + sx * l + sz * side, y: p.y + u * 60 - 10, z: this._trace.z + sz * l - sx * side });
+      }
+      cl.bore(pts, { radius: 105, amount: 1.8, pile: 0.8 });
+    }
   }
   distanceToTrace() {
     if (!this._trace) return Infinity;
@@ -472,6 +577,7 @@ export class Director {
   _enter() {
     this.beatTime = 0;
     this._said.clear();
+    this._acted = 0; this._actedAt = 0;
     this._closeFor = 0;
     // Whatever the previous beat put in the world goes dormant. Without this the
     // world accumulates every creature every beat ever spawned, and by the end a
@@ -500,11 +606,21 @@ export class Director {
 
     for (let i = 0; i < (b.say ? b.say.length : 0); i++) {
       const s = b.say[i];
-      if (this._said.has(i) || this.beatTime < s.at) continue;
+      // `after: 'act'` counts from the staging rather than from the beat.
+      const from = s.after === 'act' ? (this._acted ? this._actedAt : Infinity) : 0;
+      if (this._said.has(i) || this.beatTime < from + s.at) continue;
       this._said.add(i);
       if (s.text) this._say(s.text);
     }
 
+    const act = b.acts && b.acts[this._acted];
+    if (act && this.beatTime >= act.at && (!act.when || this.beatTime >= act.by || act.when(this))) {
+      this._acted++; this._actedAt = this.beatTime; act.do(this);
+    }
+
+    if (this.encounter) {
+      if (this.encounter.dead) { this._fail(); return this; }
+    } else
     // Failure: a committed creature that holds close. Given a grace window so a
     // single unlucky pass is survivable and only a genuine failure to break
     // contact ends the run.
@@ -539,10 +655,21 @@ export class Director {
   restart() {
     this.attempts++;
     this.outcome = OUTCOME.RUNNING;
+    if (this.encounter) {
+      this.encounter.reset();
+      // Out of its mouth, and level.
+      const s = this.ship;
+      s.velocity.set(0, 0, 0); s.angularVelocity.set(0, 0, 0);
+      s.position.y = Math.max(500, Math.min(s.position.y, 1100));
+      const f = s.forward, a = Math.atan2(-f.x, -f.z);
+      s.orientation.set(0, Math.sin(a / 2), 0, Math.cos(a / 2));
+      s.velocity.set(-Math.sin(a) * 70, 0, -Math.cos(a) * 70);
+    }
+    this.turnSky(0);
     const i = BEATS.findIndex((b) => b.key === this.cfg.restartAtBeat);
     this.index = i < 0 ? 0 : i;
     const c = this._c();
-    if (c) { c.attention = 0; c.dormant = false; }
+    if (c) { c.attention = 0; c.state = STATE.UNAWARE; c.track = c.estimate = null; c.dormant = false; if (c.strikes) c.strikes.phase = 'idle'; c.gape = c.strike = 0; }
     this._enter();
     return this;
   }
@@ -561,6 +688,7 @@ export class Director {
       creature: this.creatureState(),
       range: Math.round(this.creatureRange()),
       exposure: +this.exposure().toFixed(3),
+      ...(this.encounter ? this.encounter.snapshot() : null),
     };
   }
 }

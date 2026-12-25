@@ -69,6 +69,7 @@ import {
   azimuth, azimuthDir, wrapAngle, vec, vdist, makeMediumSample,
 } from './creature.js';
 import { clamp, clamp01, shortestAngle, approach, TAU } from '../../core/math.js';
+import { Discharge, DISCHARGE } from './strike.js';
 
 /**
  * Everything the Lantern is, in one block.
@@ -313,6 +314,10 @@ export class Lantern extends Creature {
     this.rngBehaviour = this.rng ? this.rng.fork(RNG_TAG.BEHAVIOUR) : null;
 
     this.heading = opts.heading ?? 0;
+    /** The discharge, or null. Opt-in; see strike.js. */
+    this.strikes = opts.strikes ? new Discharge() : null;
+    /** 0..1, for the 0.75 s the whole animal is lit. */
+    this.flash = 0;
     /** Which of the two channels the base class's single threshold refers to. */
     this.activeChannel = 'photic';
 
@@ -807,6 +812,7 @@ export class Lantern extends Creature {
    * either sentence being written into the code.
    */
   _lureNeed(t) {
+    if (this.strikes && this.strikes.busy) return 0;
     if (this.state === STATE.COMMITTED) return 0;
     const e = this.estimate;
     // Nothing at all: the lure is the only thing it can do, so it does it fully.
@@ -834,6 +840,7 @@ export class Lantern extends Creature {
 
   behave(dt, ctx) {
     this.crackle = false;
+    if (this.strikes) this.strikes.update(dt, ctx, this);
     this._flowResponse(ctx);
     this._voice(dt);
     this._dim(dt, ctx.t);
@@ -892,7 +899,10 @@ export class Lantern extends Creature {
    */
   _dim(dt, t) {
     this.lureNeed = this._lureNeed(t);
-    this.lureOutput = approach(this.lureOutput, this.lureNeed, LANTERN.dimRate, dt);
+    // Everything out at once when it means to discharge. Six times the ordinary
+    // rate, because this is the one dimming that is a trap closing.
+    const rate = LANTERN.dimRate * (this.strikes && this.strikes.busy ? 6 : 1);
+    this.lureOutput = approach(this.lureOutput, this.lureNeed, rate, dt);
     // An exponential approach never arrives, and §10.2's COMMITTED row says
     // *"Fully dark"* without qualification. `darkLumens` is where the array stops
     // being a light at all, so this is a snap to off rather than a rounding: a
@@ -1021,7 +1031,9 @@ export class Lantern extends Creature {
   }
 
   /** Total photic output right now, lumens. What §4.2 would be handed. */
-  emittedLumens() { return LANTERN.arrayLumens * this.lureOutput * this.pulse; }
+  emittedLumens() {
+    return LANTERN.arrayLumens * this.lureOutput * this.pulse + (this.flash || 0) * DISCHARGE.flashLumens;
+  }
 
   /**
    * §10.2's environmental signature, shaped for `chargeFromStorms` in

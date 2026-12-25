@@ -67,7 +67,7 @@ export const CLOUD = {
   LAYER_TOP: 2600,
   SHAPE_PERIOD: 4096,
   DETAIL_PERIOD: 256,
-  WEATHER_PERIOD: 65536,
+  WEATHER_PERIOD: 32768,
   ORIGIN_QUANTUM: 65536,
   STORM_GRID: 8192,
 };
@@ -330,7 +330,7 @@ export class CloudSystem {
     // is still live — the clear air between masses is what makes them
     // monumental, and at -1.10 a third of the sky is still open.
     this.coverageGain = 2.60;
-    this.coverageBias = -0.88;
+    this.coverageBias = -0.80;
     this.erosion = 0.52;
     /** Coverage lost from the base of the layer to its top. */
     this.dome = 0.8;

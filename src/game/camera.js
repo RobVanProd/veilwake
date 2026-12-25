@@ -116,6 +116,8 @@ export class ShipCamera {
 
     /** Set by the game when something large is close. { dir: Vector3, weight: 0..1 } */
     this.threat = null;
+    /** Extra hull load from something hitting it, decayed by whoever set it. */
+    this.kick = 0;
   }
 
   /**
@@ -210,7 +212,7 @@ export class ShipCamera {
       const t = ship.telemetry();
       const load = clamp01(t.gLoad / 45) * 0.5 +
                    clamp01(t.turbulence) * c.turbulenceShake * 0.5 +
-                   clamp01(t.boost) * 0.35;
+                   clamp01(t.boost) * 0.35 + this.kick;
       if (load > 0.002) {
         const amp = THREE.MathUtils.degToRad(c.shakeDegrees * load * k.shake);
         const f = c.shakeFrequency;

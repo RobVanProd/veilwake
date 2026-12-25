@@ -38,8 +38,8 @@ import { measureMood } from '../tools/mood.js';
  * Sim times to sample.
  *
  * Spread across a full luminary cycle, not just far enough for the weather to
- * advect. The veil circles in 900 s and the ember is up between roughly 575 and
- * 1040, so a window that stopped at 540 — as the first version did — would only
+ * advect. The veil circles in 900 s and the ember is the light the world
+ * is lit by between roughly 530 and 730, so a window that stopped at 540 — as the first version did — would only
  * ever see one light and could not tell a world with three from a world with a
  * sun. They must also be ASCENDING: seek() steps the fixed loop forward and
  * cannot go back, so an out-of-order list silently measures the same frame

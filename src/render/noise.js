@@ -336,6 +336,56 @@ export function makeDetailVolume({ size = 32, seed = 2 } = {}) {
   return { size, data, channels: 4 };
 }
 
+// How much of the kilometres-wide variation in coverage survives. Left alone the
+// slow octaves and the ridge conspire: measured along straight lines at the depth
+// the game is played, 65 % of the way had no cloud within seven hundred metres,
+// one gap in ten was over thirteen kilometres and the worst was twenty-two, which
+// at cruise is three minutes of nothing. This is a game about hiding.
+//
+// Most of that turned out not to be coverage at all. Where the form channel is
+// low the cloud is a flat deck a kilometre under the ship, however solid it is,
+// and form is the slowest field in the map. The floor makes the least of them a
+// rolling mass that reaches the depth she flies at.
+const FORM_FLOOR = 0.5;
+const LEVEL = { radius: 18 / 384, keep: 0.22, keepForm: 0.35 };
+
+/** Tent blur that tiles, as the map does. Two box passes each way, which is smooth enough not to print. */
+function spread(a, size, r) {
+  const n = size * size, w = 2 * r + 1;
+  let from = Float32Array.from(a), to = new Float32Array(n);
+  for (let pass = 0; pass < 4; pass++) {
+    const step = pass & 1 ? size : 1, line = pass & 1 ? 1 : size;
+    for (let l = 0; l < size; l++) {
+      const at = (k) => from[l * line + ((k + size) % size) * step];
+      let sum = 0; for (let k = -r; k <= r; k++) sum += at(k);
+      for (let k = 0; k < size; k++) { to[l * line + k * step] = sum / w; sum += at(k + r + 1) - at(k - r); }
+    }
+    [from, to] = [to, from];
+  }
+  return from;
+}
+
+/**
+ * Pull every neighbourhood toward the same share of cloud.
+ *
+ * The mean alone does nothing visible, which was the first attempt: the ridge
+ * multiplies, so where it is low the field is not only low but flat, and a flat
+ * patch at the average never crosses the threshold that makes a cloud. It is the
+ * swing about the mean that has to be evened out.
+ */
+function level(a, size, radius, keep) {
+  const r = Math.max(1, Math.round(radius * size)), n = size * size;
+  const mean = spread(a, size, r), dev = new Float32Array(n);
+  let m = 0, v = 0;
+  for (let i = 0; i < n; i++) { dev[i] = (a[i] - mean[i]) ** 2; m += a[i] / n; }
+  const local = spread(dev, size, r);
+  for (let i = 0; i < n; i++) v += Math.sqrt(local[i]) / n;
+  for (let i = 0; i < n; i++) {
+    const s = Math.sqrt(local[i]) + 1e-6;
+    a[i] = m + (mean[i] - m) * keep + (a[i] - mean[i]) * Math.min(Math.pow(v / s, 1 - keep), 4);
+  }
+}
+
 /**
  * The weather map: what the sky is doing, per square kilometre.
  *
@@ -352,8 +402,8 @@ export function makeDetailVolume({ size = 32, seed = 2 } = {}) {
  * evenly-spotted sky, which is the fastest way to make an endless world feel
  * small.
  */
-// 128 texels over a 65 km tile is 512 m each. That looks absurdly coarse until
-// you notice the finest octave in it has 2.7 km features: the weather map is a
+// 384 texels over a 33 km tile is 85 m each. That looks absurdly coarse until
+// you notice the finest octave in it has 1.4 km features: the weather map is a
 // broad control, and everything below a kilometre comes from the shape volume.
 // Doubling it costs 400 ms of startup and changes nothing on screen.
 export function makeWeatherMap({ size = 128, seed = 3 } = {}) {
@@ -372,20 +422,20 @@ export function makeWeatherMap({ size = 128, seed = 3 } = {}) {
       // z is held at a constant, non-integer slice so the 2D field is a cut
       // through the 3D noise rather than a plane through the lattice, which
       // would be flat along the grid lines.
-      // At a 65 km tile these are 32 km, 8 km and 3.3 km features. The middle
+      // At a 33 km tile these are 16 km, 3.3 km and 1.4 km features. The middle
       // one carries most of the weight on purpose: it sets the size of a single
-      // cloud mass, and therefore how far apart they sit. Let the 32 km octave
+      // cloud mass, and therefore how far apart they sit. Let the 16 km octave
       // lead instead and the sky becomes half continent and half nothing, which
       // looks enormous in a top-down plot and, from inside, is either a wall or
       // an empty room.
       const big = perlinFbm3(u * 2, 0.37, v * 2, 2, 2, seed + 7) * 0.5 + 0.5;
-      const mid = perlinFbm3(u * 8, 1.61, v * 8, 8, 2, seed + 19) * 0.5 + 0.5;
-      const fine = perlinFbm3(u * 20, 2.71, v * 20, 20, 2, seed + 43) * 0.5 + 0.5;
+      const mid = perlinFbm3(u * 10, 1.61, v * 10, 10, 2, seed + 19) * 0.5 + 0.5;
+      const fine = perlinFbm3(u * 24, 2.71, v * 24, 24, 2, seed + 43) * 0.5 + 0.5;
 
       // Ridged: the absolute value of a signed octave, which produces long
       // fronts and lanes rather than round patches. The lanes are the navigable
       // gaps, so this channel is level design.
-      const ridge = 1 - Math.abs(perlinFbm3(u * 6, 4.13, v * 6, 6, 2, seed + 61));
+      const ridge = 1 - Math.abs(perlinFbm3(u * 7, 4.13, v * 7, 7, 2, seed + 61));
 
       cov[i] = (big * 0.26 + mid * 0.46 + fine * 0.28) * (remap01(ridge, 0.05, 0.78) * 0.78 + 0.22);
       // Towers where the broad weather peaks: big weather sits inside big
@@ -401,6 +451,8 @@ export function makeWeatherMap({ size = 128, seed = 3 } = {}) {
   // Stretched rather than hand-thresholded. Hand-picked constants here silently
   // depend on the octave count, so changing the noise elsewhere would empty the
   // sky without anything obviously breaking.
+  level(cov, size, LEVEL.radius, LEVEL.keep);
+  level(form, size, LEVEL.radius, LEVEL.keepForm);
   stretch(cov, 0.02, 0.98);
   stretch(form, 0.10, 0.95);
   stretch(charge, 0.30, 0.99);
@@ -409,7 +461,7 @@ export function makeWeatherMap({ size = 128, seed = 3 } = {}) {
   for (let i = 0; i < n; i++) {
     const o = i * 4;
     data[o] = toByte(cov[i]);
-    data[o + 1] = toByte(form[i]);
+    data[o + 1] = toByte(FORM_FLOOR + (1 - FORM_FLOOR) * form[i]);
     data[o + 2] = toByte(charge[i]);
     data[o + 3] = toByte(current[i]);
   }

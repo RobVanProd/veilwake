@@ -49,7 +49,7 @@ export function play(GAME, policy) {
     } else if (++stuck > 120 * STUCK_SECONDS) {
       return { outcome: 'STUCK', stuckIn: s.beat, beats, seconds: i / 120 };
     }
-    policy(s, C);
+    policy(s, C, GAME);
     GAME.loop.stepHeadless(1);
     if (D.outcome !== OUTCOME.RUNNING) { endedAt = i / 120; break; }
   }
@@ -76,18 +76,21 @@ function reset(GAME) {
 /**
  * Three players, chosen because they fail in different directions.
  *
- * `competent` runs the moment something commits to it. `stealthy` never exceeds
- * a quarter throttle and is genuinely never heard — it is the policy that broke
- * the slice before, because doing the smartest thing must not strand you.
- * `reckless` stays loud and lit and should be caught, which is the only one of
- * the three that is supposed to lose.
+ * `competent` flies at cruise and reads the tells: when everything goes quiet it
+ * goes quiet, and when the thing commits to a line it leaves that line. It used to
+ * run at full throttle the moment something committed, which was good play in a
+ * game where nothing could reach you and is suicide in this one.
+ * `stealthy` never exceeds a quarter throttle and is genuinely never heard — it is
+ * the policy that broke the slice before, because doing the smartest thing must
+ * not strand you. `reckless` stays loud and lit and should be caught, which is the
+ * only one of the three that is supposed to lose.
  */
 export const POLICIES = {
-  competent: (s, C) => {
-    if (s.beat === 'adrift') { C.cutEngines = false; C.throttle = 0.7; }
-    else if (s.beat === 'conceal') { C.cutEngines = true; C.throttle = 0; C.lightsOn = false; }
-    else if (s.creature === 'COMMITTED' || s.beat === 'run') { C.cutEngines = false; C.throttle = 1; }
-    else { C.cutEngines = false; C.throttle = 0.7; }
+  competent: (s, C, GAME) => {
+    const quiet = s.tell === 'hush' || s.tell === 'swell' || s.beat === 'conceal';
+    C.cutEngines = quiet; C.throttle = quiet ? 0 : 0.7;
+    if (quiet) C.lightsOn = false;
+    if (s.beat === 'break') { C.throttle = 0.25; C.cutEngines = false; }
   },
   stealthy: (s, C) => {
     if (s.beat === 'adrift') { C.cutEngines = false; C.throttle = 0.5; }

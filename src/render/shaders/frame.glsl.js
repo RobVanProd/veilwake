@@ -143,21 +143,31 @@ vec3 beads(vec2 g, float scale, float wet, float t, float seed) {
   return vec3(slope, smoothstep(1.0, 0.72, d));
 }
 
-// Radial fractures with a couple of rings, bent by noise so they do not read as
-// a drawing of a spider's web. x is how much this point is on a crack, yz slope.
+// Laminated glass, struck: straight radials that jink where they meet a flaw,
+// short chords between them, and a crushed white pit. Glass breaks in straight
+// lines; bending these with noise is what made the first version look drawn.
+// x is how much this point is on a crack, yz slope.
 vec3 crack(vec2 g, vec4 c) {
   if (c.z <= 0.0) return vec3(0.0);
   vec2 q = g - c.xy; float r = length(q) / c.z;
   if (r > 1.0) return vec3(0.0);
-  float a = atan(q.y, q.x) + (vn(q * 14.0 + c.w) - 0.5) * 0.55 * (0.3 + r);
-  float n = 9.0 + floor(h11(c.w) * 6.0);
+  float a = atan(q.y, q.x) + (floor(vn(vec2(r * 9.0, c.w + floor(atan(q.y, q.x) * 3.0))) * 5.0) * 0.2 - 0.4) * 0.10;
+  float n = 13.0 + floor(h11(c.w) * 8.0);
   float s = a / 6.2831853 * n + c.w; float k = floor(s);
   float w = (abs(fract(s) - 0.5 - (h11(k + c.w * 7.0) - 0.5) * 0.7)) / n * 6.28 * r * c.z;
-  float len = 0.35 + 0.65 * h11(k * 1.7 + c.w);
-  float line = smoothstep(0.0032, 0.0004, w) * step(r, len);
-  float ringR = 0.14 + 0.2 * h11(k * 2.3 + c.w * 3.0) + (h11(k * 5.0) > 0.6 ? 0.22 : 0.0);
-  float ring = smoothstep(0.010, 0.002, abs(r - ringR)) * step(ringR, len) * 0.8;
-  float dust = smoothstep(0.10, 0.0, r) * (0.4 + 0.6 * vn(q * 180.0));
+  float h = h11(k * 1.7 + c.w), len = 0.16 + 0.84 * h * h;
+  float line = smoothstep(0.0030 * (1.1 - r * 0.6), 0.0003, w) * smoothstep(len, len * 0.7, r) * (0.55 + 0.45 * h11(k * 9.1));
+  // A chord is straight in the sector between two radials, so its distance from
+  // the pit goes as one over the cosine of the angle off its middle.
+  float off = (fract(s) - 0.5) / n * 6.2831853;
+  float ring = 0.0;
+  for (int j = 0; j < 3; j++) {
+    float f = float(j), rr = (0.07 + 0.11 * f + 0.05 * h11(f * 4.1 + c.w)) * (0.92 + 0.16 * h11(k * 2.3 + f));
+    float tilt = (h11(k * 3.7 + f + c.w) - 0.5) * 0.5;
+    ring = max(ring, smoothstep(0.0045, 0.0008, abs(r * cos(off) + r * sin(off) * tilt - rr)) * step(0.35 + 0.2 * f, h11(k * 5.3 + f * 2.0 + c.w)));
+  }
+  ring *= 0.7;
+  float dust = smoothstep(0.075, 0.0, r) * (0.35 + 0.65 * step(0.45, vn(q * 240.0)));
   float v = max(max(line, ring), dust);
   return vec3(v, normalize(q + 1e-4) * v);
 }

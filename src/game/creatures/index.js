@@ -13,3 +13,4 @@ export * from './lantern.js';
 export * from './wakehunter.js';
 export * from './choir.js';
 export * from './manager.js';
+export * from './strike.js';
