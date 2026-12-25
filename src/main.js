@@ -16,6 +16,7 @@ import { Loop } from './core/loop.js';
 import { Rng, seedFrom } from './core/rng.js';
 import { BUDGET } from './core/perf.js';
 import { CloudSystem, CLOUD_PALETTE } from './render/clouds.js';
+import { approach, clamp, lerp, shortestAngle, smoothstep } from './core/math.js';
 import { ShipWake } from './render/carve.js';
 import { shipLamp, thrusterPlume, bioluminescence } from './render/lights.js';
 import { Cockpit } from './game/cockpit.js';
@@ -129,7 +130,10 @@ clouds.pipeline.overlay.add(cockpit.object3D);
 // truth for "how bright is the ship" is precisely how a signature system starts
 // lying to the player about the thing they are trying to manage.
 const systems = new ShipSystems({ lights: clouds.lights });
-const signature = new Signature();
+// The medium is what makes cloud a place to hide and not a backdrop: it soaks up
+// heat, it thickens the wake of anything that hurries through it, and it carries
+// both trails off on the wind. Left out, every one of those ran on its default.
+const signature = new Signature({ medium: clouds });
 
 // The instrument cluster reads the live signature. Assigned rather than passed
 // because the cockpit is constructed above the Signature and reordering the two
@@ -552,7 +556,24 @@ const TRIM = { y: 760, slack: 60, over: 200, accel: 2.6 };
 // What the weather and the speed have done to the canopy, and where the rear
 // camera is. Wetness is an accumulator and not a readout: a ship that has been in
 // cloud comes out of it streaming, and dries.
-const ASTERN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+//
+// The camera is on a gimbal and turns to whatever the listening set can hear
+// back there, tightening as it gets loud. Bolted straight aft it had the animal
+// in frame in two looks out of three, and in the seconds before a ram it was a
+// smudge at the edge. It is no quicker than a motor, so it can be outrun.
+const TAIL = { yaw: 0, pitch: 0, fov: 66, wide: 66, tight: 34, slew: 1.9, yawMax: 1.30, pitchMax: 0.70 };
+const TAIL_E = new THREE.Euler(0, 0, 0, 'YXZ'), TAIL_Q = new THREE.Quaternion();
+function trainTail(cam, dt) {
+  const k = encounter.contact, T = TAIL, step = T.slew * dt;
+  const off = shortestAngle(Math.PI, k.bearing), live = k.strength > 0.15 && Math.abs(off) < T.yawMax + 0.3;
+  T.yaw += clamp((live ? clamp(-off, -T.yawMax, T.yawMax) : 0) - T.yaw, -step, step);
+  T.pitch += clamp((live ? clamp(k.elevation, -T.pitchMax, T.pitchMax) : 0) - T.pitch, -step, step);
+  T.fov = approach(T.fov, live ? lerp(T.wide, T.tight, smoothstep(0.2, 0.8, k.strength)) : T.wide, 1.6, dt);
+  cam.position.copy(ship.position).addScaledVector(ship.forward, -7).addScaledVector(ship.up, 1.6);
+  cam.quaternion.copy(ship.orientation).multiply(TAIL_Q.setFromEuler(TAIL_E.set(T.pitch, Math.PI + T.yaw, 0)));
+  if (Math.abs(cam.fov - T.fov) > 0.05) { cam.fov = T.fov; cam.updateProjectionMatrix(); }
+  cam.updateMatrixWorld();
+}
 function dressGlass(dt, density) {
   const g = clouds.pipeline.glass, k = 1 - Math.exp(-dt * (density * 1.5 > g.wet ? 0.55 : 0.09));
   g.wet += (Math.min(density * 1.5, 1) - g.wet) * k;
@@ -562,9 +583,7 @@ function dressGlass(dt, density) {
   const a = clouds.sky.ambientTop; g.light.set(a.x * 2, a.y * 2, a.z * 2);
   const s = clouds.pipeline.scope;
   s.on = !!cockpit.scopeWanted && encounter.power > 0.3;
-  s.camera.position.copy(ship.position).addScaledVector(ship.forward, -7).addScaledVector(ship.up, 1.6);
-  s.camera.quaternion.copy(ship.orientation).multiply(ASTERN);
-  s.camera.updateMatrixWorld();
+  trainTail(s.camera, dt);
 }
 
 /** When set, render() uses this size instead of the element's. Capture only. */

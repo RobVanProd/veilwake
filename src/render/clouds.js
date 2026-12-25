@@ -7,6 +7,7 @@
 //   clouds.renderFrame(renderer, scene, camera); // replaces renderer.render(...)
 //
 //   clouds.densityAt(x, y, z)          density in [0,1] at a world point
+//   clouds.vapourAround(x, y, z)       the same for a ship, which stands in a hole
 //   clouds.flowAt(x, y, z, out)        air velocity in m/s, plus turbulence
 //   clouds.transmittance(a, b)         line-of-sight through the field, [0,1]
 //   clouds.concealmentAt(x, y, z)      how hidden something at that point is
@@ -1186,17 +1187,31 @@ export class CloudSystem {
   }
 
   /**
-   * How well hidden a point is, in [0, 1]. Local density plus the density of the
-   * shell around it, because sitting in a thin patch with clear air on all sides
-   * hides nothing. Sampled on a fixed pattern so the answer is stable frame to
+   * How thick the vapour round the ship is, in [0, 1].
+   *
+   * Not `densityAt` the ship: that is always zero. A hull under way stands in the
+   * hole it has just made, up to eighty metres across the beam, and anything that
+   * asks about the point itself is told the sky is clear in the middle of a
+   * storm. This looks past the wall of it.
+   */
+  vapourAround(x, y, z) {
+    const R = 110, X = x - this.origin.x, Z = z - this.origin.z;
+    return (this._densityCloud(X + R, y, Z, 0) + this._densityCloud(X - R, y, Z, 0)
+      + this._densityCloud(X, y + R, Z, 0) + this._densityCloud(X, y - R, Z, 0)
+      + this._densityCloud(X, y, Z + R, 0) + this._densityCloud(X, y, Z - R, 0)) / 6;
+  }
+
+  /**
+   * How well hidden a point is, in [0, 1]: the density of the shell around it and
+   * not of the point, which the ship has emptied by being there. Sitting in a
+   * thin patch with clear air on all sides hides nothing. Sampled on a fixed pattern so the answer is stable frame to
    * frame — a concealment value that flickers would make the whole hiding
    * mechanic feel arbitrary.
    */
   concealmentAt(x, y, z) {
     const R = 90;
     const pts = CONCEAL_OFFSETS;
-    let sum = this._densityCloud(x - this.origin.x, y, z - this.origin.z, 0) * 2.0;
-    let wsum = 2.0;
+    let sum = 0, wsum = 0;
     for (let i = 0; i < pts.length; i += 3) {
       sum += this._densityCloud(
         x + pts[i] * R - this.origin.x, y + pts[i + 1] * R, z + pts[i + 2] * R - this.origin.z, 0);

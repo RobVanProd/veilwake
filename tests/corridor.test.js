@@ -101,6 +101,19 @@ export function run(GAME) {
   const shut = sight();
   check('and leaves a line of sight straight back to the ship', shut < 0.02 && open > 0.9 && side > 0,
     `opaque without it (${f3(shut)})`, f3(open));
+  // The hole must not blind the ship to the cloud it is in. For a while it did:
+  // the exhaust stopped cooling in vapour and the wake stopped thickening, and
+  // nothing failed, because the hull reads clear air wherever it goes.
+  V.reset();
+  const truth = C.densityAt(p.x, p.y, p.z, 0);
+  fly(130);
+  const inside = C.densityAt(p.x, p.y, p.z, 0), round = C.vapourAround(p.x, p.y, p.z);
+  check('and the ship still knows it is in cloud', truth > 0.3 && inside < 0.05 && round > truth * 0.5,
+    `at least half of ${f3(truth)} round a hull that stands in clear air`, `${f3(round)} round it, ${f3(inside)} at it`);
+  const sig = GAME.signature, was = { d: sig.density, t: sig._densityTarget, s: sig._step };
+  sig._step = 1; sig._sampleMedium(1, { position: p });
+  check('and so does what it gives off', Math.abs(sig._densityTarget - round) < 1e-9, f3(round), f3(sig._densityTarget));
+  sig.density = was.d; sig._densityTarget = was.t; sig._step = was.s;
   fly(6);
   check('and drifting through it does not', V.live.length === 0, 'a ship under 9 m/s leaves no hole', `${V.live.length} bricks`);
 

@@ -563,7 +563,7 @@ export function readLanguageState(game, out = idleState()) {
 
   const p = ship.position;
   if (game.clouds) {
-    const d = game.clouds.densityAt ? clamp01(game.clouds.densityAt(p.x, p.y, p.z)) : 0.2;
+    const d = game.clouds.vapourAround ? clamp01(game.clouds.vapourAround(p.x, p.y, p.z)) : 0.2;
     out.medium.density01 = d;
     out.medium.visibility01 = 1 - d;
     if (game.clouds.flowAt) {
