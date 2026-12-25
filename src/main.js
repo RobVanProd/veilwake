@@ -16,6 +16,7 @@ import { Loop } from './core/loop.js';
 import { Rng, seedFrom } from './core/rng.js';
 import { BUDGET } from './core/perf.js';
 import { CloudSystem, CLOUD_PALETTE } from './render/clouds.js';
+import { Quality } from './render/quality.js';
 import { approach, clamp, lerp, shortestAngle, smoothstep } from './core/math.js';
 import { ShipWake } from './render/carve.js';
 import { shipLamp, thrusterPlume, bioluminescence } from './render/lights.js';
@@ -69,8 +70,8 @@ renderer.toneMappingExposure = 1.0;
 
 // Device pixel ratio is capped. An uncapped ratio on a 4K display quadruples the
 // cost of a full-screen ray march for a difference nobody can see, and it is the
-// most common reason a browser game is inexplicably slow on good hardware.
-const MAX_DPR = 1.5;
+// most common reason a browser game is inexplicably slow on good hardware. How
+// far is the quality level's to say: see render/quality.js.
 
 const scene = new THREE.Scene();
 // No scene fog: the cloud composite applies its own aerial perspective to
@@ -88,6 +89,9 @@ camera.position.set(0, 0, 0);
 
 const rng = new Rng(seedFrom('veilwake:phase0'));
 const clouds = new CloudSystem({ renderer, seed: 'veilwake', quality: 'high' });
+// `?quality=high` pins it, for measuring: the tests judge a picture, and a slow
+// machine must not be handed a different one half way through.
+const quality = new Quality({ clouds, pinned: new URLSearchParams(location.search).get('quality') });
 
 // The ship's own lights.
 //
@@ -606,7 +610,7 @@ function render() {
   if (forcedSize) {
     sizeTo(forcedSize[0], forcedSize[1]);
   } else {
-    const dpr = Math.min(devicePixelRatio || 1, MAX_DPR);
+    const dpr = Math.min(devicePixelRatio || 1, quality.maxDpr);
     sizeTo(Math.max(1, Math.round(canvas.clientWidth * dpr)),
            Math.max(1, Math.round(canvas.clientHeight * dpr)));
   }
@@ -628,6 +632,7 @@ const menus = new Menus({
   loop, pad, input, shipCam, controls, hud,
   onRestart: () => { endingShown = false; captions.hideEnding(); director.restart(); },
   onAudio: (bus, value) => audioEngine.setVolume(bus, value),
+  onQuality: (index) => quality.choose(index),
 });
 
 // ---------------------------------------------------------------------------
@@ -636,6 +641,7 @@ const menus = new Menus({
 let diagTimer = 0;
 const baseRender = loop.render;
 loop.render = (alpha, frameMs) => {
+  quality.frame(frameMs);
   baseRender(alpha, frameMs);
   diagTimer += frameMs;
   if (diagTimer < 250) return;
@@ -659,7 +665,7 @@ globalThis.GAME = {
   /** The light registry, so a capture can inspect what was actually lit. */
   lights: clouds.lights,
   cockpit, shipWake, systems, signature, creatures, director, encounter, strikeAudio, creatureCtx, captions, views,
-  audio, audioEngine, hud, menus,
+  audio, audioEngine, hud, menus, quality,
   /** Where the ship was `ageSec` ago — the sound source, not the ship. */
   shipPositionAt,
   stats: () => loop.perf.stats(),

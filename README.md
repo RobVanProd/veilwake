@@ -50,12 +50,14 @@ an effect.
 
 ## How it is built
 
-Six systems, each of which can be read on its own.
+Each of these can be read on its own.
 
 - **`src/render/clouds.js`** — a GPU ray-marched volumetric field. The CPU and
   the GPU sample the *same* function, and `verifyAgreement()` proves it to within
-  0.0003, because navigation, concealment and every creature sense ask where the
+  0.0004, because navigation, concealment and every creature sense ask where the
   cloud is and the game would be lying if their answer differed from the picture.
+- **`src/render/quality.js`** — how much picture this machine is asked for. Four
+  levels, and an automatic one that only ever steps down.
 - **`src/render/sky.js`** — the luminaries. There is no sun; three coloured
   sources rise and set on long cycles and the entire palette is derived from
   whichever are up.
@@ -74,6 +76,10 @@ Six systems, each of which can be read on its own.
 - **`src/game/creatures/strike.js`** + **`src/game/encounter.js`** — how they
   attack and what it costs. Every strike is aimed at what the creature sensed,
   so every answer to one is a thing you did about being sensed.
+- **`src/game/cockpit.js`** + **`cockpit/`** — the cabin. Its light is traced
+  offline by `tools/bake_cockpit.mjs`, one layer per strip, screen and direction
+  of sky, and mixed live. Three screens are drawn from the ship's real state, and
+  the right-hand one turns to a heat camera when something is behind you.
 - **`src/game/director.js`** — the vertical slice. Beats advance on measurements
   of the simulation, and stage a scare only when there is air to see it through.
 
@@ -101,20 +107,24 @@ found that the thing that looked wrong was not the thing that was wrong:
   direction at 10 of 14 sampled moments, because it pinned one camera at one
   instant.
 
-`GAME.capture()` seeks the fixed-step simulation to an exact tick and renders
-explicitly, so any image in the gallery reproduces byte-for-byte.
+`GAME.capture()` steps the fixed-step simulation to an exact tick and renders
+explicitly, so any image in the gallery can be shot again. The page runs a few
+live ticks before a script takes hold of it, so what matches is the content and
+not every byte.
 
 ---
 
 ## Status
 
-164 tests passing across eight suites — including the art direction and the whole
-vertical slice, both as regressions. The volumetric pass runs at 1.8 ms against a
-7 ms budget.
+298 checks passing across fourteen suites — including the art direction and the
+whole vertical slice, both as regressions. **Frame time on a real GPU has not been
+measured** since the sky, the cockpit and the creatures were rebuilt; the budget is
+7 ms for the volumetric pass. If a machine cannot keep up the picture steps itself
+down, and *picture quality* in Options overrides it.
 
 It has a title screen, a pause, options, a score of 46 authored tracks chosen by
 threat model, four creatures with bodies, and an ending you can lose.
 
 [`docs/STATUS.md`](docs/STATUS.md) is the honest inventory — what a player can
-reach, what is still only written down, and six defects with the measurements
-behind them.
+reach, what is still only written down, and the known defects with the
+measurements behind them.
