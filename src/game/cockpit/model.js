@@ -217,7 +217,7 @@ export function buildModel() {
       return { p: at(f, a * hx * q, b * hy * q, 0.002 + lift + 0.0085 * (1 - 0.5 * (a * a + b * b))), n: dirIn(f, a * 0.085, b * 0.060, 1), uv: [u, v] };
     };
     K.grid(17, 11, (i, j) => face(i / 16, j / 10, 0), { layer: 'inst', inst: INST.SCOPE, mat: MAT.dial, uvs: true, texel: 0.012, emit: EMIT.CENTRE });
-    K.grid(17, 11, (i, j) => { const g = face(i / 16, j / 10, 0.0012); return { ...g, uv: [i / 8 - 1, j / 5 - 1] }; }, { layer: 'glass', block: false, uvs: true, texel: 0.05 });
+    K.grid(17, 11, (i, j) => { const g = face(i / 16, j / 10, 0.0012); return { ...g, uv: [i / 8 - 1, j / 5 - 1] }; }, { layer: 'glass', inst: 2, block: false, uvs: true, texel: 0.05 });
     // Rubber mask, then the cast bezel over it.
     const ring = rrect(hx, hy, 0.013, 6);
     K.trim(f, ring, fillet([[0.010, 0.0135], [0.003, 0.0125, 0.002], [-0.0025, 0.0070, 0.001], [-0.0032, 0.0040]], { seg: 2 }), m('rubber', { texel: 0.005 }));

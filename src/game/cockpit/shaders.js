@@ -295,7 +295,7 @@ void main() {
     float ln = u.y * 150.0, fl = fwidth(ln); c *= 1.0 - 0.42 * (0.5 + 0.5 * cos(ln * 6.2832)) * smoothstep(1.0, 0.35, fl);
     c = mix(c, vec3(0.0), step(0.5, uDead.x) * smoothstep(0.012, 0.006, abs(u.y - 0.31)));
     vec2 v2 = u * 2.0 - 1.0; float vg = 1.0 - 0.34 * dot(v2 * v2, v2 * v2); float md = length(max(abs(v2) - vec2(0.965, 0.945), 0.0) * vec2(1.6, 1.0)); vg *= smoothstep(0.035, 0.0, md);
-    emi = (crtPhosphor(c) * 0.62 + vec3(0.0045, 0.0075, 0.0075)) * vg * juice; alb = vec3(0.045, 0.052, 0.050); rough = 0.35;
+    emi = (crtPhosphor(c) * 0.62 + vec3(0.0045, 0.0075, 0.0075)) * vg * juice; alb = vec3(0.022, 0.026, 0.025); rough = 0.35;
   } else if (id == ${INST.SIGNATURE}) {
     // Six columns of how loud the ship is. Long-persistence amber.
     float c = 0.0, e = px; vec2 q = u; q.x += (h21(vec2(floor(q.y * 90.0), floor(uTime * 24.0))) - 0.5) * 0.02 * uFlicker;
@@ -437,13 +437,15 @@ uniform sampler2DArray uDetail; uniform vec3 uEmit[${EMITTERS}]; uniform vec3 uE
 void main() {
   vec3 n = normalize(vN), V = normalize(uEye - vP); if (dot(n, V) < 0.0) n = -n;
   vec3 R = reflect(-V, n); float nv = clamp(dot(n, V), 0.0, 1.0), F = 0.042 + 0.958 * pow(1.0 - nv, 5.0); vec3 c = vec3(0.0); float a = 0.0;
-  if (vKind < 0.5) {
+  if (vKind < 0.5 || vKind > 1.5) {
     // Watch-glass: the windows, bent by its dome; fingerprints; a tide line of dust.
     vec4 s = texture(uDetail, vec3(vUv * 0.35 + vSeed * 0.13, 0.0)), k = texture(uDetail, vec3(vUv * 0.6 + vSeed * 0.31, 1.0));
     float smear = smoothstep(0.42, 0.80, s.a), rim = smoothstep(0.72, 1.0, length(vUv));
     float pv = portals(vP, R, 0.010 + 0.05 * smear);
     c = env_radiance(R, 0.10 + 0.25 * smear) * uSkyGain * pv * F * 1.6;
-    vec3 amb = max(env_irradiance(n), vec3(0.0)) * uSkyGain * 0.10 + uEmit[5] * 0.004 + uEmit[3] * 0.0012;
+    vec3 amb = max(env_irradiance(n), vec3(0.0)) * uSkyGain * 0.10 
+      // Levels the baker found at the dials and at the tube. The tube has to stay legible in a red room.
+      + uEmit[5] * (vKind > 1.5 ? 0.00002 : 0.004) + uEmit[3] * 0.00005;
     float d = 0.012 + 0.030 * smear + 0.11 * rim * (0.5 + s.b) + 0.16 * smoothstep(0.44, 0.30, k.b); c += amb * d * 0.8; a = d * 0.35;
     for (int i = 0; i < ${NLUM}; i++) { float p = portals(vP, uLDir[i], 0.02); c += uLCol[i] * p * (0.04 * min(ggx(n, V, uLDir[i], 0.012 + 0.03 * smear), 60.0) + d * 0.10 * max(dot(n, uLDir[i]), 0.0)); }
   } else {
