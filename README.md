@@ -40,6 +40,7 @@ forever — that constraint is why there is no toolchain.
 | **Z** | cut engines |
 | **L** | lamps |
 | **F** | scan — charges visibly before it fires |
+| **G** | sound buoy — three of them, and each is the loudest thing in the sky |
 
 A gamepad works: left stick flies, right stick rolls, RT is throttle as an
 absolute position, and the rumble is a readout of your own signature rather than
@@ -53,7 +54,7 @@ Six systems, each of which can be read on its own.
 
 - **`src/render/clouds.js`** — a GPU ray-marched volumetric field. The CPU and
   the GPU sample the *same* function, and `verifyAgreement()` proves it to within
-  0.0015, because navigation, concealment and every creature sense ask where the
+  0.0003, because navigation, concealment and every creature sense ask where the
   cloud is and the game would be lying if their answer differed from the picture.
 - **`src/render/sky.js`** — the luminaries. There is no sun; three coloured
   sources rise and set on long cycles and the entire palette is derived from
@@ -67,8 +68,14 @@ Six systems, each of which can be read on its own.
 - **`src/game/creatures/`** — four archetypes against a written behaviour
   contract. They sense the real signature through real propagation delay: a
   creature hearing you is hearing a place you have already left.
+- **`src/render/carve.js`** — holes. A volume that travels with the camera, which
+  the ship and the creatures push cloud out of and which the march, the shadows
+  and the CPU density all read. A tunnel you fly down is a tunnel to everything.
+- **`src/game/creatures/strike.js`** + **`src/game/encounter.js`** — how they
+  attack and what it costs. Every strike is aimed at what the creature sensed,
+  so every answer to one is a thing you did about being sensed.
 - **`src/game/director.js`** — the vertical slice. Beats advance on measurements
-  of the simulation, never on timers.
+  of the simulation, and stage a scare only when there is air to see it through.
 
 The design documents are not decoration. `CREATURE_BEHAVIOR_CONTRACT.md`
 publishes anchor values that the implementation reproduces within 1%, and

@@ -1,5 +1,10 @@
 # Handoff — measured state of the project
 
+> **This file is a record of 2026-07-31.** It is kept for its measurements. For
+> what exists now read [`STATUS.md`](STATUS.md); several gaps below are closed,
+> and "failure cannot mean being caught" no longer holds: the Listener strikes at
+> 320 m/s, and being taken is being hit three times.
+
 > **Update, later the same night.** Everything in the "four blocking gaps"
 > section below is now closed and the six mandate priorities are complete. What
 > follows that update is the original audit, kept because its measurements are

@@ -10,7 +10,7 @@ however good it is. That distinction has already cost this project real time
 twice — the cockpit and all four creature bodies were each reported finished
 while being unreachable from the running game.
 
-Last updated: after corridor carving landed and the NOT-reachable list emptied.
+Last updated: after holes, strikes, the frame pipeline and the weather re-layout.
 
 ---
 
@@ -18,10 +18,13 @@ Last updated: after corridor carving landed and the NOT-reachable list emptied.
 
 | Thing | State | Notes |
 |---|---|---|
-| **Volumetric clouds** | ✅ | The best thing in the project. GPU ray-march, multi-scatter, aerial perspective, 2.1 ms of a 7 ms budget. CPU and GPU sample the same field, proven to 0.0015. Coverage bias was raised from −1.58 to −1.10 after measuring that 65.6% of the world had *exactly zero* cloud in it; see the note under Known defects. |
-| **Luminaries** | ✅ | Three coloured sources rise and set on long cycles. No sun. The whole palette derives from whichever are up. |
+| **Volumetric clouds** | ✅ | The best thing in the project. GPU ray-march, multi-scatter, aerial perspective, 2.1 ms of a 7 ms budget. CPU and GPU sample the same field, proven to 0.0003. The weather map is normalised locally: at cruise altitude the median cloudless gap went from 2.8 to 1.2 km and the longest from 22 to 8 km. The 2.1 ms predates the current field, the carve volume and the extra passes; it has **not** been re-measured on a real GPU. |
+| **Holes** | ✅ | Anything that moves through the cloud pushes it aside, in one 3D texture the march, the shadows and the CPU density all read. The ship leaves a tunnel you can turn round and fly back down; the Listener leaves one you could lose a town in. |
+| **Being attacked** | ✅ | Three attacks, each aimed at what the creature sensed and each with an answer. Hull, cracked glass, blackout, sound buoys, and being swallowed from the pilot's seat. See §10.1a of the contract for the measured odds. |
+| **Frame pipeline** | ✅ | Sky probe reduced to nine harmonics, wet / frosted / cracked canopy glass, a multisampled interior with its own near plane, bloom, and a rear view. |
+| **Luminaries** | ✅ | Three coloured sources rise and set on long cycles. No sun. The whole palette derives from whichever are up. The director can call the ember up, and does for the hunt; light changes hands in the dark instead of jumping. |
 | **Flight model** | ✅ | Forces not velocities, anisotropic drag, commanded-bank servo, stall. 12 control-polarity tests. |
-| **Ship camera** | ✅ | Spring-mounted with velocity feed-forward, hard self-turn cap, seven comfort options, all adjustable from Options. |
+| **Ship camera** | ✅ | Spring-mounted with velocity feed-forward, a bound on how far a blow throws the eye, hard self-turn cap, seven comfort options, all adjustable from Options. |
 | **Xbox controller** | ✅ | Radial deadzone, response curve, absolute-position trigger throttle, dual-rumble driven from hull state. |
 | **Cockpit** | ✅ | Real geometry, lit by the luminaries, occludes the view. Sealed — zero uncovered corner pixels at eleven attitudes and four aspect ratios. |
 | **Ship lamps + plume** | ✅ | Registered with the cloud light registry, so they light the vapour. Cast real beams. |
@@ -29,7 +32,7 @@ Last updated: after corridor carving landed and the NOT-reachable list emptied.
 | **ShipSystems** | ✅ | Reactor, engine, lights, and the scan — charge tell then pulse. |
 | **The Listener** | ✅ | Hunts by sound with real propagation delay. Has a body. |
 | **Creature bodies** | ✅ | All four render, lit by the luminaries, occluded by cloud. |
-| **The vertical slice** | ✅ | Nine beats, three playstyles verified end to end: competent → ESCAPED 3.8 min, stealthy → ESCAPED 5.2 min, reckless → TAKEN 2.4 min. |
+| **The vertical slice** | ✅ | Nine beats, three playstyles verified end to end: competent → ESCAPED 5.2 min with near misses, stealthy → ESCAPED 5.1 min, reckless → TAKEN 3.0 min on its third strike. These are bots; no person has played this build. |
 | **Captions** | ✅ | Two registers. The game's only text. |
 | **Music** | ✅ | 46 authored tracks. A director picks 8-second windows by threat model, including deliberate near-silence while hiding. Bed layers, creature voices, ducking. |
 | **Title / pause / options** | ✅ | The seven comfort settings, gamepad sensitivity and pitch-invert are adjustable now. Keyboard and pad navigable. |
@@ -74,10 +77,8 @@ Measured, not suspected.
    density from the inside of the shoal — 0.25% of frame at 4,033 points.
 4. **The Listener's flank vanes read as pale lobes** stuck on the body rather
    than tissue continuous with it.
-5. **The first ~90 seconds of a run are near-black** (p50 23/255 at t=60 s)
-   before the weather opens up. Unchanged by the coverage fix, and if anything
-   marginally darker — more cloud between the camera and the luminaries. The
-   cause is the opening geometry, not the amount of weather.
+5. **Bright cloud faces are stippled.** Dither in the march shows as porous dots
+   on the most strongly lit faces, and it is most visible in stills.
 6. **The Listener rarely carves in play, even now.** Its vertical drift into the
    vapour works — measured over six patrols from different seeds and altitudes,
    the fraction of carved corridor lying in real cloud went 0.30 → 0.73 — but
@@ -89,6 +90,30 @@ Measured, not suspected.
    navigation.
 7. **`wonder` is never derived**, so the score's "awe" role is unreachable in
    normal play. It needs a real vista signal from the director.
+
+### Closed, and what was actually wrong
+
+- **"The first 90 seconds are near-black" was recorded here as a problem with the
+  opening geometry. It was the clock.** The veil began at phase 0 of a
+  sin-squared rise, 170 s from half light.
+- **The view froze whenever the ship got twenty degrees ahead of it.** The
+  comfort cap copied over the attitude it was turning toward. It had been in the
+  camera since the cap was written; a hard hit or a restart exposed it.
+- **The live Wake Hunters had never been given a trail.** They were tested with
+  one and constructed without one, so in the game they could not hunt.
+- **Creatures spawned by the director shared one random sequence**, because the
+  seed was not forked on the way in.
+- **`Z` was bound twice.** Cutting the engines also slid the ship sideways, which
+  is the opposite of going quiet.
+- **No player had ever seen the ember.** It first became the light the world is
+  lit by at 949 s, and a run is about 300. The director now calls it up.
+
+### Not verifiable where this was built
+
+Development ran on a software rasteriser with no speakers and no gamepad. So:
+frame time on a real GPU is unmeasured since the field changed; the attack sounds
+were rendered offline and checked for level, spectrum and clipping but not
+listened to; and rumble has not been felt.
 
 > **What "built" cost this project, again.** Corridor carving looked finished for
 > weeks: the field aged and refilled, the creature queried it, §2.3's duct test
