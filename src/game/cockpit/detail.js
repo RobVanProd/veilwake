@@ -1,6 +1,6 @@
 // Surface detail, made once at load.
 //
-// Six tiling layers, 512 square, packed normal.xy / height / extra and mipped by
+// Five tiling layers, 512 square, packed normal.xy / height / extra and mipped by
 // the hardware. Procedural noise evaluated per pixel in the shader would be the
 // same picture and would shimmer: a mip chain is the only filter that is right
 // at every distance and costs one fetch. Nothing finer than about two
@@ -8,8 +8,8 @@
 
 import * as THREE from 'three';
 
-export const DETAIL = { HAMMER: 0, SCRATCH: 1, LEATHER: 2, WEAVE: 3, WRINKLE: 4, CHIP: 5 };
-const N = 512, LAYERS = 6;
+export const DETAIL = { HAMMER: 0, SCRATCH: 1, DROPS: 2, WRINKLE: 3, CHIP: 4 };
+const N = 512, LAYERS = 5;
 
 /** Periodic value noise on a precomputed random table. */
 const T = new Float32Array(65536);
@@ -36,7 +36,7 @@ function cell(x, y, p, k, out) {
 const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export function detailTexture() {
-  const H = new Float32Array(N * N), X = new Float32Array(N * N), D = new Uint8Array(N * N * 4 * LAYERS), c = [0, 0];
+  const H = new Float32Array(N * N), X = new Float32Array(N * N), D = new Uint8Array(N * N * 4 * LAYERS), D2 = new Float32Array(N * N), c = [0, 0];
   const layer = (z, amp, fn, post) => {
     H.fill(0); X.fill(0);
     for (let j = 0, i = 0; j < N; j++) for (let k = 0; k < N; k++, i++) fn(k / N, j / N, i);
@@ -62,16 +62,17 @@ export function detailTexture() {
       for (let t = 0; t < L; t += 0.5) { x += Math.cos(a) * 0.5; y += Math.sin(a) * 0.5; a += bend; const e = w * Math.min(1, Math.min(t, L - t) / 8), px = ((Math.floor(x) % N) + N) % N, py = ((Math.floor(y) % N) + N) % N; const q = py * N + px; H[q] = Math.min(H[q], 0.5 - e); }
     }
   });
-  // Leather: cells with creases between them and pores in the cells.
-  layer(DETAIL.LEATHER, 7, (x, y, i) => {
-    const wx = x + 0.012 * (vn(x * 9, y * 9, 9, 9, 30) - 0.5), wy = y + 0.012 * (vn(x * 9, y * 9, 9, 9, 31) - 0.5);
-    cell(wx, wy, 44, 32, c); const e = sm(0.02, 0.30, c[1] - c[0]); cell(wx, wy, 15, 36, c); const f = sm(0.0, 0.12, c[1] - c[0]);
-    H[i] = 0.55 * e + 0.32 * f + 0.13 * vn(x * 128, y * 128, 128, 128, 34); X[i] = fbm(x, y, 6, 38, 4);
-  });
-  // Canvas: over, under.
-  layer(DETAIL.WEAVE, 4.5, (x, y, i) => {
-    const n = 48, a = x * n, b = y * n, u = Math.abs(Math.sin(a * Math.PI)), v = Math.abs(Math.sin(b * Math.PI)), o = (Math.floor(a) + Math.floor(b)) & 1;
-    H[i] = 0.22 + 0.62 * (o ? u * (0.45 + 0.55 * v) : v * (0.45 + 0.55 * u)) + 0.16 * vn(a * 2, b * 2, 96, 96, 40); X[i] = fbm(x, y, 5, 44, 5);
+  // Condensation: beads standing on paint, a few large, most of them mist.
+  layer(DETAIL.DROPS, 3.0, () => {}, () => {
+    let q = 4242; const rnd = () => (q = (q * 16807) % 2147483647) / 2147483647;
+    for (let n = 0; n < 1500; n++) {
+      const x = rnd() * N, y = rnd() * N, k = rnd(), r = 1.1 + 5.2 * k * k * k * k * k * k + 0.8 * rnd(), e = 0.8 + 0.4 * rnd(), R = Math.ceil(r * 1.3);
+      for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+        const X = Math.floor(x) + i, Y = Math.floor(y) + j, d = Math.hypot((X - x) * e, (Y - y) / e) / r; if (d >= 1) continue;
+        const o = ((Y % N + N) % N) * N + (X % N + N) % N; H[o] = Math.max(H[o], Math.sqrt(1 - d * d) * Math.min(1, r * 0.16)); D2[o] = Math.max(D2[o], Math.min(1, (1 - d) * r * 0.8));
+      }
+    }
+    X.set(D2);
   });
   // Wrinkle enamel: worms.
   layer(DETAIL.WRINKLE, 6, (x, y, i) => {

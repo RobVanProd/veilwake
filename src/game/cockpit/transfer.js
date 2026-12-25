@@ -13,7 +13,7 @@
 //   2  R D6 / D0   G occlusion   B sqrt E0   A sqrt E1
 //   3  RGB sqrt B0                  A sqrt E2       bounced sky colour
 //   4  RGB B1 B2 B3 / B0            A sqrt E3
-//   5  R sqrt E4   G sqrt E5        BA spare
+//   5  sqrt E4  sqrt E5  sqrt E6  sqrt E7           lamps and screens, bounces included
 //
 // Used by the browser to read and by tools/bake_cockpit.mjs to write.
 

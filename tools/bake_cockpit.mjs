@@ -15,7 +15,7 @@
 //
 //   D0..D8   (1/pi) * integral of V Y_i cos      sky seen directly
 //   B0 rgb, B1..B3   the same after one or more bounces off the real materials
-//   E0..E5   irradiance over pi per unit radiance of each emitter group, with bounces
+//   E0..E7   irradiance over pi per unit radiance of each emitter group, with bounces
 //
 // so that light = sum(D_i L_i) + ... needs nothing but a dot product at runtime.
 // Bounces do not trace again. Every texel keeps the list of texels its rays
@@ -33,7 +33,7 @@ import { buildBVH } from './bake/bvh.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i < 0 ? d : process.argv[i + 1]; };
 const FAST = process.argv.includes('--fast'), WORKERS = Math.max(1, Math.min(4, +arg('--workers', 2)));
-const S = FAST ? { hemi: 16, window: 8, emit: 2 } : { hemi: 144, window: 64, emit: 10 }, HN = FAST ? 14 : 88, BOUNCES = 5;
+const S = FAST ? { hemi: 16, window: 8, emit: 3 } : { hemi: 144, window: 64, emit: 16 }, HN = FAST ? 14 : 88, BOUNCES = 5;
 const OUT = fileURLToPath(new URL('../assets/cockpit/transfer.bin', import.meta.url));
 const t0 = Date.now(), log = (...a) => console.log(((Date.now() - t0) / 1000).toFixed(1).padStart(6) + 's', ...a);
 const shared = (T, n) => new T(new SharedArrayBuffer(n * T.BYTES_PER_ELEMENT));
@@ -72,7 +72,7 @@ const tex = shared(Int32Array, n), P = shared(Float32Array, n * 3), N = shared(F
 
 // --- windows and lamps --------------------------------------------------------
 const windows = { tris: [], cdf: [], area: 0, planes: openingUniforms() };
-for (const op of OPENINGS) { const w = openingWorld(op); for (const [a, b, c] of [[0, 1, 2], [0, 2, 3]]) { const e = [0, 1, 2].map((i) => w[b][i] - w[a][i]), f = [0, 1, 2].map((i) => w[c][i] - w[a][i]); const x = Math.hypot(e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]) / 2; windows.area += x; windows.cdf.push(windows.area); windows.tris.push([...w[a], ...e, ...f]); } }
+for (const op of OPENINGS) { const w = openingWorld(op); for (let q = 1; q + 1 < w.length; q++) { const a = 0, b = q, c = q + 1; const e = [0, 1, 2].map((i) => w[b][i] - w[a][i]), f = [0, 1, 2].map((i) => w[c][i] - w[a][i]); const x = Math.hypot(e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]) / 2; windows.area += x; windows.cdf.push(windows.area); windows.tris.push([...w[a], ...e, ...f]); } }
 // The window estimator's density is per unit area over all of them.
 const emit = Array.from({ length: EM }, () => ({ list: [], n: 0 }));
 {
@@ -161,7 +161,7 @@ for (let k = 0; k < n; k++) {
   put(2, 0, id, ratio(out[d + 6], D0, 2.4)); put(2, 1, id, amb[k * 2]); put(2, 2, id, root(E(k, 0), scales[2])); put(2, 3, id, root(E(k, 1), scales[3]));
   for (let c = 0; c < 3; c++) put(3, c, id, root(bounce[b + c], scales[1])); put(3, 3, id, root(E(k, 2), scales[4]));
   for (let i = 1; i < 4; i++) put(4, i - 1, id, ratio(bl(i), BM, 1.7321)); put(4, 3, id, root(E(k, 3), scales[5]));
-  put(5, 0, id, root(E(k, 4), scales[6])); put(5, 1, id, root(E(k, 5), scales[7])); put(5, 2, id, 0); put(5, 3, id, 0);
+  for (let g = 4; g < 8; g++) put(5, g - 4, id, root(E(k, g), scales[2 + g]));
 }
 const head = { w: W, h: H, layers: LAYERS, hash: kit.hash(), layout: kit.layoutHash(), scales: scales.map((v) => +v.toPrecision(6)), triangles: nt, texels: n, quality: FAST ? 'fast' : 'final', samples: S, leak: +leak.toFixed(6) };
 const file = join(head, deflateRawSync(filter(px, W, H), { level: 9 }));

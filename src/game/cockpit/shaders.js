@@ -15,18 +15,23 @@
 
 import { ENV_GLSL } from '../../render/shaders/frame.glsl.js';
 import { MATERIALS } from './materials.js';
-import { INST, EMITTERS, LAMPS, PART } from './model.js';
-import { SWEEP } from './placards.js';
+import { INST, EMITTERS, EMIT, PART } from './model.js';
 import { ATLAS, PLACE } from './placards.js';
+import { EDGES, NEDGE, DISPLAYS } from './layout.js';
+import { DETAIL } from './detail.js';
+import { SCR, WORD, DIGIT, SAY } from './screens.js';
 
-export const NMAT = MATERIALS.length, NPART = Object.keys(PART).length, NLUM = 3, NOPEN = 5, HISTORY = 16;
+export const NMAT = MATERIALS.length, NPART = Object.keys(PART).length, NLUM = 3, NOPEN = EDGES.length;
+/** Lamps that make highlights: the three hoods, then this many on each side. */
+export const NHOOD = 3, NSIDE = 4, NLAMP = NHOOD + 2 * NSIDE;
+/** Points along the hull-vibration trace. */
+export const NWAVE = 96;
 
 const COMMON = /* glsl */`
 #define PI 3.14159265
-uniform float uTime, uPower, uFlicker, uHull, uAlarm;
+uniform float uTime, uPower, uFlicker;
 uniform vec3 uEye;                       // ship space
-uniform vec3 uOpO[${NOPEN}], uOpX[${NOPEN}], uOpY[${NOPEN}], uOpZ[${NOPEN}], uOpE[${NOPEN * 4}];
-uniform float uOpR[${NOPEN}];
+uniform vec3 uOpO[${NOPEN}], uOpX[${NOPEN}], uOpY[${NOPEN}], uOpZ[${NOPEN}], uOpE[${NEDGE}];
 uniform vec3 uLDir[${NLUM}], uLCol[${NLUM}];
 uniform float uSkyGain;
 float h11(float p) { p = fract(p * 0.1031); p *= p + 33.33; return fract(p * (p + p)); }
@@ -35,21 +40,16 @@ float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 *
   return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
 
 /** How much of a cone from p toward d leaves through a window. soft is its half
- *  width per metre. This is the reflection of the windows in everything shiny. */
+ *  width per metre. This is the reflection of the windows in everything shiny.
+ *  Unrolled over the openings, each of which is a convex polygon. */
 float portals(vec3 p, vec3 d, float soft) {
-  float v = 0.0;
-  for (int i = 0; i < ${NOPEN}; i++) {
-    float dn = dot(d, uOpZ[i]);
-    if (dn > -1e-3) continue;
-    float t = dot(uOpO[i] - p, uOpZ[i]) / dn;
-    if (t < 0.0) continue;
-    vec3 q = p + d * t - uOpO[i]; vec3 a = vec3(dot(q, uOpX[i]), dot(q, uOpY[i]), 1.0);
-    vec4 e = vec4(dot(a, uOpE[i * 4]), dot(a, uOpE[i * 4 + 1]), dot(a, uOpE[i * 4 + 2]), dot(a, uOpE[i * 4 + 3]));
-    float x = min(e.x, e.z), y = min(e.y, e.w), r = uOpR[i];
-    float s = min(min(x, y), r - length(max(vec2(r) - vec2(x, y), 0.0)));
-    float w = soft * t + 0.0015;
+  float v = 0.0, dn, t; vec3 a;
+${EDGES.map((n, i) => { const e0 = EDGES.slice(0, i).reduce((x, y) => x + y, 0); return `  dn = dot(d, uOpZ[${i}]);
+  if (dn < -1e-3 && (t = dot(uOpO[${i}] - p, uOpZ[${i}]) / dn) > 0.0) {
+    a = p + d * t - uOpO[${i}]; a = vec3(dot(a, uOpX[${i}]), dot(a, uOpY[${i}]), 1.0);
+    float s = ${Array.from({ length: n }, (_, k) => `dot(a, uOpE[${e0 + k}])`).reduce((x, y) => `min(${x}, ${y})`)}, w = soft * t + 0.0015;
     v = max(v, smoothstep(-w, w, s));
-  }
+  }`; }).join('\n')}
   return v;
 }
 float ggx(vec3 n, vec3 v, vec3 l, float a) {
@@ -63,14 +63,25 @@ vec2 envBRDF(float r, float nv) {
   vec4 c = r * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a = min(c.x * c.x, exp2(-9.28 * nv)) * c.x + c.y; return vec2(-1.04, 1.04) * a + c.zw;
 }
-/** Tube colour of the rear monitor for a linear signal. */
+/** Struck glass: x how much of a crack is here, y distance from the pit over its reach.
+ *  Radials are straight, with straight chords between some of them. */
+vec2 crackAt(vec2 p, vec2 c, float size, float seed) {
+  if (size <= 0.0) return vec2(0.0, 9.0);
+  vec2 q = p - c; float r = length(q) / size; if (r > 1.0) return vec2(0.0, r);
+  const float N = 13.0; float s = (atan(q.y, q.x) / 6.2831853 + 0.5) * N, k = floor(s), h = h11(k * 1.7 + seed), len = 0.22 + 0.78 * h;
+  float at = 0.5 + (h11(k * 7.3 + seed) - 0.5) * 0.7, w = abs(fract(s) - at) / N * 6.2831853 * r * size;
+  float v = smoothstep(0.0036, 0.0006, w) * smoothstep(len, len * 0.85, r), off = (fract(s) - 0.5) / N * 6.2831853;
+  for (int j = 0; j < 3; j++) { float f = float(j), rr = (0.12 + 0.17 * f) * (0.9 + 0.2 * h11(k * 2.3 + f + seed)); v = max(v, smoothstep(0.0040, 0.0008, abs(r * (cos(off) + sin(off) * (h11(k * 3.7 + f) - 0.5)) - rr) * size) * step(0.42 + 0.14 * f, h11(k * 5.3 + f * 2.0 + seed))); }
+  return vec2(v, r);
+}
+/** Tube colour of the rear picture for a linear signal. */
 vec3 crtPhosphor(vec3 c) { float l = dot(c, vec3(0.25, 0.60, 0.15)); return mix(vec3(l) * vec3(0.62, 0.98, 0.94), c, 0.34); }
 `;
 
 export const SURF_VERT = /* glsl */`
 in vec4 tangent; in vec2 uv1; in vec4 info;
-uniform mat4 uParts[${NPART}]; uniform vec4 uMatA[${NMAT}], uMatB[${NMAT}];
-out vec3 vP; out vec3 vN; out vec4 vT; out vec4 vUv; out float vWear;
+uniform mat4 uParts[${NPART}]; uniform vec4 uMatA[${NMAT}], uMatB[${NMAT}]; uniform float uWet[${NMAT}];
+flat out float vWet; out vec3 vP; out vec3 vN; out vec4 vT; out vec4 vUv; out float vWear;
 flat out vec4 vAlb; flat out vec4 vPrm; flat out vec4 vId; flat out vec3 vCrt; flat out float vCrtGain;
 uniform sampler2D uEnvMap;
 void main() {
@@ -80,11 +91,11 @@ void main() {
   vUv = vec4(uv, uv1); vWear = info.y / 255.0; vId = vec4(info.x, info.z, info.w, 0.0);
   int m = int(info.x + 0.5);
 #ifdef INST
-  vAlb = vec4(0.05, 0.05, 0.05, 0.5); vPrm = vec4(0.0);
+  vAlb = vec4(0.05, 0.05, 0.05, 0.5); vPrm = vec4(0.0); vWet = 0.0;
 #else
-  vAlb = uMatA[m]; vPrm = uMatB[m];
+  vAlb = uMatA[m]; vPrm = uMatB[m]; vWet = uWet[m];
 #endif
-  // What the rear monitor is showing, on average: the probe, looking aft.
+  // What the rear camera is seeing, on average: the probe, looking aft.
   vec3 aft = textureLod(uEnvMap, vec2(0.5, 1.0), 4.0).rgb;
   float mean = dot(aft, vec3(0.25, 0.6, 0.15));
   vCrtGain = 0.30 / (mean + 0.035); vCrt = aft * vCrtGain;
@@ -96,44 +107,49 @@ const PL = (k) => { const p = PLACE[k]; return `vec4(${(p.x / ATLAS).toFixed(6)}
 
 export const SURF_FRAG = /* glsl */`
 in vec3 vP; in vec3 vN; in vec4 vT; in vec4 vUv; in float vWear;
-flat in vec4 vAlb; flat in vec4 vPrm; flat in vec4 vId; flat in vec3 vCrt; flat in float vCrtGain;
+flat in float vWet; flat in vec4 vAlb; flat in vec4 vPrm; flat in vec4 vId; flat in vec3 vCrt; flat in float vCrtGain;
 layout(location = 0) out vec4 fragColor;
 ${ENV_GLSL}
 ${COMMON}
-uniform sampler2DArray uXfer; uniform float uXferOn; uniform vec4 uXferA; uniform vec4 uXferB;   // scales: direct, bounce, emit 0..5
+uniform sampler2DArray uXfer; uniform float uXferOn; uniform float uXferS[${EMITTERS + 2}];   // scales: direct, bounce, emit 0..7
 uniform sampler2DArray uDetail;
 uniform sampler2DShadow uShadow; uniform sampler2D uShadowZ; uniform mat4 uShadowM[${NLUM}];
-uniform vec3 uLumSH[4]; uniform vec3 uEmit[${EMITTERS}]; uniform vec3 uEmitP[${EMITTERS}];
+uniform vec3 uFill[4]; uniform float uSpecGain; uniform vec3 uLumSH[4]; uniform vec3 uEmit[${EMITTERS}]; uniform vec3 uEmitP[${EMITTERS}];
+uniform vec4 uLamps[${NLAMP * 2}];      // xyz ends, w radius then emitter group
+uniform float uAft;       // the right display is showing the rear picture
 #ifdef INST
 uniform sampler2D uAtlas; uniform sampler2D uScope; uniform float uScopeOn; uniform float uScopeMirror;
-uniform float uGauge[16]; uniform vec4 uLamp[2]; uniform mat3 uAttitude; uniform float uHeading; uniform vec2 uTrace[${HISTORY}]; uniform float uTraceT;
+uniform float uGauge[16]; uniform vec4 uNum; uniform vec4 uSay[2]; uniform vec4 uWave[${NWAVE / 4}]; uniform float uCut;
 uniform vec4 uDead;       // display faults: dead line, dead column, tear, snow
 #endif
+uniform vec3 uCrack;      // how badly each display's glass is broken
 
 // --- baked light -----------------------------------------------------------
 
-struct Light { vec3 sky, bounce, lamp, bent; float ao, vis; };
+struct Light { vec3 sky, bounce, lamp, bent; float ao, vis; float E[${EMITTERS}]; };
 
 Light gather(vec3 n, vec3 ng) {
-  Light o; float D[9]; vec3 B0, B1; float E[6];
+  Light o; float D[9]; vec3 B0, B1;
   if (uXferOn > 0.5) {
     vec4 a = textureLod(uXfer, vec3(vUv.zw, 0.0), 0.0), b = textureLod(uXfer, vec3(vUv.zw, 1.0), 0.0), c = textureLod(uXfer, vec3(vUv.zw, 2.0), 0.0);
     vec4 d = textureLod(uXfer, vec3(vUv.zw, 3.0), 0.0), e = textureLod(uXfer, vec3(vUv.zw, 4.0), 0.0), f = textureLod(uXfer, vec3(vUv.zw, 5.0), 0.0);
-    D[0] = a.r * a.r * uXferA.x; float k = D[0] * 2.0, k2 = D[0] * 2.4;
+    D[0] = a.r * a.r * uXferS[0]; float k = D[0] * 2.0, k2 = D[0] * 2.4;
     vec3 q = (a.gba * 2.0 - 1.0) * 1.7321 * D[0]; D[1] = q.x; D[2] = q.y; D[3] = q.z;
     D[4] = (b.r * 2.0 - 1.0) * k; D[5] = (b.g * 2.0 - 1.0) * k; D[7] = (b.b * 2.0 - 1.0) * k; D[8] = (b.a * 2.0 - 1.0) * k; D[6] = (c.r * 2.0 - 1.0) * k2;
-    o.ao = c.g; B0 = d.rgb * d.rgb * uXferA.y; B1 = (e.rgb * 2.0 - 1.0) * 1.7321;
-    E[0] = c.b * c.b * uXferA.z; E[1] = c.a * c.a * uXferA.w; E[2] = d.a * d.a * uXferB.x; E[3] = e.a * e.a * uXferB.y; E[4] = f.r * f.r * uXferB.z; E[5] = f.g * f.g * uXferB.w;
+    o.ao = c.g; B0 = d.rgb * d.rgb * uXferS[1]; B1 = (e.rgb * 2.0 - 1.0) * 1.7321;
+    o.E[0] = c.b * c.b * uXferS[2]; o.E[1] = c.a * c.a * uXferS[3]; o.E[2] = d.a * d.a * uXferS[4]; o.E[3] = e.a * e.a * uXferS[5];
+    o.E[4] = f.r * f.r * uXferS[6]; o.E[5] = f.g * f.g * uXferS[7]; o.E[6] = f.b * f.b * uXferS[8]; o.E[7] = f.a * f.a * uXferS[9];
   } else {
     // No bake yet: a cabin-shaped guess. Light comes from ahead and is a tenth of the sky.
     float w = 0.10 + 0.10 * max(dot(ng, normalize(vec3(0.0, 0.3, -1.0))), 0.0), l = 0.282095 * w;
     D[0] = l; D[1] = 0.1 * l; D[2] = -1.2 * l; D[3] = 0.0; for (int i = 4; i < 9; i++) D[i] = 0.0;
     B0 = vec3(0.022); B1 = vec3(0.0, -0.6, 0.0); o.ao = 0.8;
-    for (int i = 0; i < 6; i++) { vec3 r = uEmitP[i] - vP; E[i] = 0.004 * max(dot(ng, normalize(r)), 0.0) / (dot(r, r) + 0.02); }
+    for (int i = 0; i < ${EMITTERS}; i++) { vec3 r = uEmitP[i] - vP; o.E[i] = 0.004 * max(dot(ng, normalize(r)), 0.0) / (dot(r, r) + 0.02); }
   }
   o.vis = D[0] / 0.282095;
   o.bent = normalize(vec3(D[3], D[1], D[2]) + ng * 0.02 * D[0]);
   vec3 s = vec3(0.0); for (int i = 0; i < 9; i++) s += env_sh(i) * D[i];
+  for (int i = 0; i < 4; i++) s += uFill[i] * D[i];
   // Relief in light that has no direction of its own: compare the bumped normal
   // with the smooth one against where the light is mostly coming from.
   float g0 = 0.30 + max(dot(ng, o.bent), 0.0), g1 = 0.30 + max(dot(n, o.bent), 0.0);
@@ -145,14 +161,16 @@ Light gather(vec3 n, vec3 ng) {
   o.lamp = vec3(0.0);
   for (int i = 0; i < ${EMITTERS}; i++) {
     vec3 dl = normalize(uEmitP[i] - vP); vec3 col = uEmit[i];
-    if (i == 2) col *= crtPhosphor(vCrt);
-    o.lamp += col * E[i] * clamp((0.35 + max(dot(n, dl), 0.0)) / (0.35 + max(dot(ng, dl), 0.0)), 0.3, 2.2);
+    if (i == ${EMIT.SCREEN_R}) col *= mix(vec3(1.0), crtPhosphor(vCrt), uAft);
+    o.lamp += col * o.E[i] * clamp((0.35 + max(dot(n, dl), 0.0)) / (0.35 + max(dot(ng, dl), 0.0)), 0.3, 2.2);
   }
   return o;
 }
 
 // --- luminaries ------------------------------------------------------------
 
+/** The fill as something to be reflected. */
+vec3 skylight(vec3 d) { return max(uFill[0] * 0.282095 + (uFill[1] * d.y + uFill[2] * d.z) * 0.488603, vec3(0.0)) * uSkyGain * 0.6; }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 float shadow(int k, vec3 p, vec3 ng, float nl) {
   vec4 q = uShadowM[k] * vec4(p + ng * (0.0016 + 0.0050 * (1.0 - nl)), 1.0);
@@ -176,15 +194,27 @@ float shadow(int k, vec3 p, vec3 ng, float nl) {
 vec4 det(vec2 uv, float layer) { return texture(uDetail, vec3(uv, layer)); }
 
 #ifdef INST
-vec2 place(vec4 r, vec2 u) { return r.xy + r.zw * vec2(u.x, 1.0 - u.y); }
-vec3 dialArt(vec4 r, vec2 u) { return texture(uAtlas, place(r, clamp(u * 0.5 + 0.5, 0.002, 0.998))).rgb; }
+/** The atlas, by the gradients of the undistorted face so that a torn picture does not sparkle. */
+vec3 atlas(vec4 r, vec2 q, vec2 gx, vec2 gy) { return textureGrad(uAtlas, r.xy + r.zw * clamp(q, vec2(0.0), vec2(1.0)), gx * r.zw * 0.8, gy * r.zw * 0.8).rgb; }
+float span(float x, float a, float b, float w) { return clamp((x - a) / w + 0.5, 0.0, 1.0) * clamp((b - x) / w + 0.5, 0.0, 1.0); }
 float seg(vec2 p, vec2 a, vec2 b) { vec2 q = p - a, d = b - a; return length(q - d * clamp(dot(q, d) / dot(d, d), 0.0, 1.0)); }
-float hand(vec2 p, float a, float len, float tail, float w) {       // coverage of a tapered needle
-  float c = cos(a), s = sin(a); vec2 q = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
-  float t = clamp((q.y + tail) / (len + tail), 0.0, 1.0), d = abs(q.x) - mix(w * 1.35, w * 0.42, t);
-  d = max(d, max(q.y - len, -tail - q.y)); float f = fwidth(p.x) + fwidth(p.y); return smoothstep(f * 0.6, -f * 0.6, d);
-}
 vec3 snow(vec2 uv, float t) { float n = h21(floor(uv * vec2(190.0, 130.0)) + floor(t * 24.0) * 17.3); return vec3(n * n); }
+/** One of the changing words, anchored at a point, its capitals cap of the page high. */
+float word(float id, vec2 q, vec2 at, float cap, float A, float right, vec2 gx, vec2 gy) {
+  vec2 s = vec2(${(WORD.w / WORD.cap).toFixed(5)} * cap / A, ${(WORD.h / WORD.cap).toFixed(5)} * cap), l = (q - at) / s + vec2(right, 0.5);
+  if (l.x <= 0.0 || l.x >= 1.0 || l.y <= 0.0 || l.y >= 1.0) return 0.0;
+  const vec4 R = ${PL('words')}; vec2 c = vec2(mod(id + 0.5, ${WORD.cols}.0) - 0.5, floor((id + 0.5) / ${WORD.cols}.0)), z = R.zw * vec2(${(1 / WORD.cols).toFixed(6)}, ${(PLACE.words.w / WORD.cols && WORD.h / PLACE.words.h).toFixed(6)});
+  return textureGrad(uAtlas, R.xy + (floor(c + 0.01) + l) * z, gx / s * z * 0.8, gy / s * z * 0.8).r;
+}
+/** A number of n digits by its right edge; a per cent sign after it if asked. */
+float number(float v, int n, bool pct, vec2 q, vec2 at, float cap, float A, vec2 gx, vec2 gy) {
+  vec2 s = vec2(${(DIGIT.w / DIGIT.cap).toFixed(5)} * cap / A, ${(DIGIT.h / DIGIT.cap).toFixed(5)} * cap); vec2 l = (at - q) / s; l.y = 0.5 - l.y; if (pct) l.x -= 1.0;
+  float k = floor(l.x); if (k < (pct ? -1.0 : 0.0) || k >= float(n) || l.y <= 0.0 || l.y >= 1.0) return 0.0;
+  float d = k < 0.0 ? 10.0 : mod(floor(v / pow(10.0, k) + 1e-3), 10.0); if (pct && k > 0.5 && v < pow(10.0, k)) return 0.0;
+  const vec4 R = ${PL('digits')}; vec2 z = R.zw * vec2(${(1 / DIGIT.set.length).toFixed(6)}, 1.0);
+  return textureGrad(uAtlas, R.xy + (vec2(d + 1.0 - fract(l.x), l.y)) * z, gx / s * z * 0.8, gy / s * z * 0.8).r;
+}
+float wave(int i) { i = clamp(i, 0, ${NWAVE - 1}); return uWave[i >> 2][i & 3]; }
 #endif
 
 void main() {
@@ -198,172 +228,132 @@ void main() {
 
 #ifndef INST
   float sc = vPrm.w;
-  vec4 blot = det(uv * 1.7, 0.0);
+  vec4 blot = det(uv * 1.7, ${DETAIL.HAMMER}.0);
   if (kind == 0) {                        // painted steel
-    vec4 h = det(uv * sc, 0.0), c = det(uv * sc, 5.0), s = det(uv * sc * 1.15, 1.0);
+    vec4 h = det(uv * sc, ${DETAIL.HAMMER}.0), c = det(uv * sc, ${DETAIL.CHIP}.0), s = det(uv * sc * 1.15, ${DETAIL.SCRATCH}.0);
     bump = (h.xy * 2.0 - 1.0) * 0.22 + (s.xy * 2.0 - 1.0) * 0.5;
-    vec4 big = det(uv * sc * 0.45 + 0.37, 5.0);                // flakes a few centimetres apart, nibbled by smaller ones
-    float wear = vWear * 0.50 + big.b * 0.50 + c.b * 0.20 + (blot.a - 0.5) * 0.10;
-    float primer = smoothstep(0.735, 0.765, wear), bare = smoothstep(0.770, 0.800, wear);
+    vec4 big = det(uv * sc * 0.45 + 0.37, ${DETAIL.CHIP}.0);   // flakes a few centimetres apart, nibbled by smaller ones
+    // Edges wear through in long runs, so what breaks them up is slow; flakes in
+    // the open are smaller and rarer. Anything finer than a pixel is averaged.
+    float foot = length(fwidth(vP)), fine = 1.0 - smoothstep(0.0012, 0.0035, foot);
+    float wear = vWear * 0.62 + big.b * 0.34 + mix(0.5, c.b, fine) * 0.12 + (blot.a - 0.5) * 0.16, soft = 0.03 + 0.09 * (1.0 - fine) + 0.05 * vWear;
+    float primer = smoothstep(0.70 - soft, 0.70 + soft, wear), bare = smoothstep(0.745 - soft, 0.745 + soft, wear);
     float sk = smoothstep(0.46, 0.30, s.b);
-    alb *= 0.86 + 0.28 * blot.a; alb = mix(alb, alb * 1.5 + 0.02, sk * 0.55);
-    alb = mix(alb, vec3(0.21, 0.10, 0.055), primer); alb = mix(alb, vec3(0.44, 0.42, 0.39) * (0.65 + 0.35 * s.a), bare);
-    metal = bare * 0.9; rough = mix(rough + (blot.a - 0.5) * 0.22, 0.38, bare); coat *= 1.0 - primer;
+    alb *= 0.82 + 0.36 * blot.a; alb = mix(alb, alb * 1.9 + 0.035, sk * 0.65);
+    alb = mix(alb, vec3(0.150, 0.092, 0.060), primer); alb = mix(alb, vec3(0.46, 0.45, 0.43) * (0.65 + 0.35 * s.a), bare);
+    metal = bare * 0.9; rough = mix(rough + (blot.a - 0.5) * 0.22, 0.36, bare); coat *= 1.0 - primer;
     bump = bump * (1.0 - 0.6 * bare) + (big.xy * 2.0 - 1.0) * (primer - bare) * 0.8;
+    if (vWet > 0.0) {                     // a skin of water in patches, crazed varnish showing through it, beads
+      vec4 w = det(uv * 5.1 + 0.4, ${DETAIL.WRINKLE}.0), d = det(uv * 3.3 + 0.17, ${DETAIL.DROPS}.0);
+      float skin = smoothstep(0.40, 0.66, blot.a * 0.7 + big.a * 0.35 + (w.b - 0.5) * 0.10) * vWet;
+      rough = mix(rough, 0.21, skin * 0.85); bump += (w.xy * 2.0 - 1.0) * 0.55 * skin; alb *= 1.0 - 0.18 * skin;
+      float bead = d.a * vWet * smoothstep(0.25, 0.55, blot.a + 0.12); bump = mix(bump, (d.xy * 2.0 - 1.0) * 1.35, bead); rough = mix(rough, 0.10, bead);
+    }
   } else if (kind == 1) {                 // bare metal, brushed along u
-    vec4 s = det(uv * vec2(sc * 0.6, sc * 2.0), 1.0);
+    vec4 s = det(uv * vec2(sc * 0.6, sc * 2.0), ${DETAIL.SCRATCH}.0);
     bump = (s.xy * 2.0 - 1.0) * 0.35; alb *= 0.74 + 0.36 * s.a; rough = clamp(rough + (s.a - 0.5) * 0.18 + (blot.a - 0.5) * 0.25, 0.12, 0.9);
     alb = mix(alb, alb * vec3(0.62, 0.55, 0.46), smoothstep(0.45, 0.85, blot.a) * 0.55); aniso = 0.55;
-  } else if (kind == 2) {                 // leather, polished where it is handled
-    vec4 l = det(uv * sc, 2.0); float worn = clamp(vWear * 0.9 + (l.a - 0.5) * 0.9, 0.0, 1.0);
-    bump = (l.xy * 2.0 - 1.0) * mix(0.95, 0.45, worn); cav = 0.45 + 0.55 * l.b;
-    alb = mix(alb, vec3(0.190, 0.105, 0.060), worn * 0.62 * l.b); rough = mix(rough + 0.14, rough - 0.10, worn); rough += (1.0 - l.b) * 0.2;
-  } else if (kind == 3) {                 // canvas
-    vec4 w = det(uv * sc * 0.30, 3.0); bump = (w.xy * 2.0 - 1.0) * 0.75; cav = 0.5 + 0.5 * w.b;
-    alb *= 0.72 + 0.5 * blot.a; alb = mix(alb, alb * vec3(0.55, 0.47, 0.36), smoothstep(0.52, 0.80, w.a) * 0.8);
-  } else if (kind == 4) {                 // wrinkle enamel
-    vec4 w = det(uv * sc, 4.0), c = det(uv * 3.0, 5.0); bump = (w.xy * 2.0 - 1.0) * 0.62; cav = 0.62 + 0.38 * w.b;
-    float bare = smoothstep(0.80, 0.84, vWear * 0.52 + det(uv * 1.4 + 0.21, 5.0).b * 0.48 + c.b * 0.20);
-    alb *= 0.8 + 0.5 * blot.a; alb = mix(alb, vec3(0.40, 0.39, 0.37), bare); metal = bare * 0.9; rough = mix(rough - (w.b - 0.5) * 0.18, 0.36, bare); bump *= 1.0 - bare * 0.7;
   } else if (kind == 5) {                 // rubber, jacket
-    vec4 h = det(uv * sc, 0.0); bump = (h.xy * 2.0 - 1.0) * 0.18; alb *= 0.8 + 0.5 * blot.a; rough += (blot.a - 0.5) * 0.2;
-  } else if (kind == 6) {
-    vec4 h = det(uv * sc, 0.0); bump = (h.xy * 2.0 - 1.0) * 0.12; alb *= mix(vec3(1.0), vec3(0.86, 0.74, 0.55), smoothstep(0.4, 0.9, blot.a) * 0.6);
+    vec4 h = det(uv * sc, ${DETAIL.HAMMER}.0); bump = (h.xy * 2.0 - 1.0) * 0.18; alb *= 0.8 + 0.5 * blot.a; rough += (blot.a - 0.5) * 0.2;
   } else if (kind == 7) {                 // Bakelite, old plastic
-    vec4 s = det(uv * sc, 1.0); bump = (s.xy * 2.0 - 1.0) * 0.25; coat *= 0.75 + 0.25 * s.b; rough += (blot.a - 0.5) * 0.2; alb = mix(alb, alb * 1.9 + 0.01, smoothstep(0.5, 0.95, vWear) * 0.5);
+    vec4 s = det(uv * sc, ${DETAIL.SCRATCH}.0); bump = (s.xy * 2.0 - 1.0) * 0.25; coat *= 0.75 + 0.25 * s.b; rough += (blot.a - 0.5) * 0.2; alb = mix(alb, alb * 1.9 + 0.01, smoothstep(0.5, 0.95, vWear) * 0.5);
   }
 #else
-  int id = int(vId.x + 0.5);
-  // Axes of the face itself, from how its own coordinates run across the screen.
-  vec3 dpx = dFdx(vP), dpy = dFdy(vP); vec2 dux = dFdx(vUv.xy), duy = dFdy(vUv.xy);
-  vec3 fx = normalize(cross(dpy, ng) * dux.x + cross(ng, dpx) * duy.x), fy = normalize(cross(dpy, ng) * dux.y + cross(ng, dpx) * duy.y);
-  vec3 vt = vec3(dot(V, fx), dot(V, fy), max(dot(V, ng), 0.15)); vec2 par = vt.xy / vt.z;     // shift per unit of height
-  vec2 u = vUv.xy; float px = fwidth(u.x) + fwidth(u.y);
+  int id = int(vId.x + 0.5); vec2 u = vUv.xy;
   float juice = uPower * (1.0 - uFlicker * step(0.55, h11(floor(uTime * 23.0)))), glim = juice * (0.94 + 0.06 * sin(uTime * 41.0));
-  const vec3 AMBER = vec3(1.0, 0.50, 0.12), GLOW = vec3(1.0, 0.60, 0.30);
-  coat = 0.0; rough = 0.55;
-  if (id >= ${INST.AIR} && id <= ${INST.DENSITY} && id != ${INST.ATTITUDE}) {
-    // Needle dials. The face is at the bottom of the well; the needle floats
-    // above it and moves against it when the head does.
-    vec4 r = id == ${INST.AIR} ? ${PL('d_air')} : id == ${INST.ENERGY} ? ${PL('d_energy')} : id == ${INST.TURB} ? ${PL('d_turb')} : ${PL('d_density')};
-    float val = id == ${INST.AIR} ? uGauge[0] : id == ${INST.ENERGY} ? uGauge[1] : id == ${INST.TURB} ? uGauge[4] : uGauge[3];
-    bool big = id < ${INST.TURB}; float w = big ? 0.030 : 0.060;
-    vec3 art = dialArt(r, u); float a = mix(${SWEEP[0].toFixed(4)}, ${SWEEP[1].toFixed(4)}, val);
-    float nd = hand(u + par * 0.085, a, 0.80, 0.24, w), sh = hand(u + vec2(0.018, 0.050), a, 0.80, 0.24, w * 1.7);
-    vec2 hq = u + par * 0.10; float hub = smoothstep(0.125 + px, 0.125 - px, length(hq));
-    alb = vec3(0.016, 0.016, 0.017) * (0.8 + 0.4 * det(vP.xy * 3.0, 0.0).a); alb = mix(alb, vec3(0.62, 0.58, 0.48), art.r); alb = mix(alb, vec3(0.55, 0.05, 0.02), art.g);
-    emi = (art.r * GLOW * 0.085 + art.g * vec3(1.0, 0.10, 0.03) * 0.075) * glim;
-    alb *= 1.0 - 0.75 * sh; emi *= 1.0 - 0.6 * sh;
-    // Second hand on the airspeed: what was asked for, against what there is.
-    if (id == ${INST.AIR}) { float a2 = mix(${SWEEP[0].toFixed(4)}, ${SWEEP[1].toFixed(4)}, uGauge[2] * 0.76); vec2 q = u + par * 0.05; float s2 = sin(a2), c2 = cos(a2); vec2 k = vec2(q.x * c2 - q.y * s2, q.x * s2 + q.y * c2); float bug = smoothstep(px, -px, abs(k.x) - (k.y - 0.80) * 0.55) * step(0.80, k.y) * step(k.y, 0.93); alb = mix(alb, vec3(0.60, 0.30, 0.03), bug); emi = mix(emi, AMBER * 0.12 * glim, bug); }
-    alb = mix(alb, vec3(0.66, 0.58, 0.42), nd); emi = mix(emi, GLOW * 0.115 * glim, nd);
-    alb = mix(alb, vec3(0.030), hub); emi *= 1.0 - hub;
-  } else if (id == ${INST.ATTITUDE}) {
-    // A painted ball in a bath. The front of it always shows what is dead ahead.
-    vec3 ro = vec3(u, 0.10), rd = -normalize(vec3(vt.xy, vt.z)); vec3 c = vec3(0.0, 0.0, -0.80); float R = 0.86;
-    vec3 oc = ro - c; float b = dot(oc, rd), q = b * b - dot(oc, oc) + R * R; vec3 s = (oc + rd * (-b - sqrt(max(q, 0.0)))) / R;
-    vec3 w = uAttitude * vec3(s.x, s.y, -s.z); float el = asin(clamp(w.y, -1.0, 1.0)), az = atan(w.x, -w.z), e = max(fwidth(el), 1e-4), f = max(fwidth(s.x) + fwidth(s.y), 1e-4);
-    vec3 sky = vec3(0.20, 0.27, 0.29), gnd = vec3(0.042, 0.026, 0.018); vec3 k = mix(gnd, sky, smoothstep(-e, e, el));
-    float g = abs(fract(el / 0.17453 - 0.5) - 0.5) * 0.17453, lad = smoothstep(0.011 + e, 0.011 - e, g) * step(0.05, abs(el)) * smoothstep(0.30, 0.28, abs(s.x)) ;
-    float hz = smoothstep(0.020 + e, 0.020 - e, abs(el)); float mer = smoothstep(0.02, 0.0, abs(fract(az / 0.5236 + 0.5) - 0.5) * 0.5236 * cos(el)) * 0.35;
-    k = mix(k, vec3(0.62, 0.58, 0.48), max(max(lad, hz), mer)); float in_ = q > 0.0 ? 1.0 : 0.0;
-    float edge = smoothstep(0.79 + px, 0.79 - px, length(u)); vec3 art = dialArt(${PL('d_attitude')}, u);
-    alb = mix(vec3(0.018), k, edge * in_); alb = mix(alb, vec3(0.62, 0.58, 0.48), art.r);
-    float rim = smoothstep(0.52, 0.80, length(u)); alb *= 1.0 - 0.62 * rim * edge;
-    emi = alb * GLOW * 0.16 * glim;
-    // Fixed aircraft symbol, floating.
-    vec2 p = u + par * 0.12; float d = min(min(seg(p, vec2(-0.50, 0.0), vec2(-0.20, 0.0)), seg(p, vec2(0.20, 0.0), vec2(0.50, 0.0))), min(seg(p, vec2(-0.20, 0.0), vec2(-0.12, -0.085)), seg(p, vec2(0.20, 0.0), vec2(0.12, -0.085)))); d = min(d, length(p) - 0.012);
-    float m = smoothstep(0.026 + px, 0.026 - px, d); alb = mix(alb, vec3(0.62, 0.33, 0.03), m); emi = mix(emi, AMBER * 0.20 * glim, m);
-    ng = normalize(ng + (fx * s.x + fy * s.y) * 0.8 * edge); n = ng; coat = edge * 0.6; rough = 0.45;
-  } else if (id == ${INST.SCOPE}) {
-    // The rear monitor. Everything wrong with it is wrong with it on purpose.
-    vec2 q = u; float fr = floor(uTime * 24.0);
-    float roll = uFlicker * smoothstep(0.35, 0.8, vnoise(vec2(uTime * 1.7, 3.0))); q.y = fract(q.y + roll * uTime * 1.35 + 0.004 * sin(uTime * 3.1));
-    float tear = step(0.985 - 0.20 * (uFlicker + uDead.z), h21(vec2(floor(q.y * 34.0), fr))); q.x += (h21(vec2(floor(q.y * 150.0), fr)) - 0.5) * (0.0045 + 0.03 * uFlicker) + tear * (h11(fr) - 0.5) * 0.12;
-    vec2 su = vec2(mix(q.x, 1.0 - q.x, uScopeMirror), q.y); vec2 tx = vec2(1.0 / 256.0, 1.0 / 160.0);
+  coat = 0.0; rough = 0.5;
+  if (id >= ${INST.SCREEN} && id < ${INST.SCREEN + DISPLAYS.length}) {
+    // The displays. q is the glass from its top left; every live mark is drawn
+    // here, analytically, against furniture painted in the atlas.
+    const vec3 WHITE = vec3(0.70, 0.94, 0.89), TEAL = vec3(0.150, 0.640, 0.500), AMBER = vec3(1.0, 0.500, 0.095);
+    int k = id - ${INST.SCREEN}; float A = k == 0 ? ${(DISPLAYS[0].gx / DISPLAYS[0].gy).toFixed(5)} : k == 1 ? ${(DISPLAYS[1].gx / DISPLAYS[1].gy).toFixed(5)} : ${(DISPLAYS[2].gx / DISPLAYS[2].gy).toFixed(5)};
+    vec2 q = vec2(u.x, 1.0 - u.y), gx = vec2(dFdx(u.x), -dFdx(u.y)), gy = vec2(dFdy(u.x), -dFdy(u.y)); vec2 w = abs(gx) + abs(gy);
+    float broke = k == 0 ? uCrack.x : k == 1 ? uCrack.y : uCrack.z, fr = floor(uTime * 24.0), sk = float(k) * 3.7;
+    vec2 pit = k == 0 ? vec2(0.78, 0.30) : k == 1 ? vec2(0.30, 0.62) : vec2(0.36, 0.40);
+    vec2 ck = crackAt(vec2(q.x * A, q.y), vec2(pit.x * A, pit.y), broke * 0.95, 5.0 + sk);
+    // A failing driver shifts whole lines, and now and then the lot rolls.
+    float roll = uFlicker * smoothstep(0.35, 0.8, vnoise(vec2(uTime * 1.7, 3.0 + sk))); if (roll > 0.02) q.y = fract(q.y + roll * uTime * 1.35);
+    float tear = step(0.985 - 0.16 * (uFlicker + uDead.z), h21(vec2(floor(q.y * 34.0) + sk, fr))); q.x += tear * (h11(fr + sk) - 0.5) * 0.10 + (h21(vec2(floor(q.y * 150.0), fr)) - 0.5) * 0.020 * uFlicker;
     vec3 c = vec3(0.0);
-    if (uScopeOn > 0.5) {
-      c = texture(uScope, su).rgb * 0.52;
-      c += (texture(uScope, su + tx * vec2(1.6, 0.0)).rgb + texture(uScope, su - tx * vec2(1.6, 0.0)).rgb) * 0.15 + (texture(uScope, su + tx * vec2(0.0, 1.8)).rgb + texture(uScope, su - tx * vec2(0.0, 1.8)).rgb) * 0.09;
-      vec3 hb = texture(uScope, su + tx * vec2(5.0, 4.0)).rgb + texture(uScope, su + tx * vec2(-5.0, 4.0)).rgb + texture(uScope, su + tx * vec2(5.0, -4.0)).rgb + texture(uScope, su + tx * vec2(-5.0, -4.0)).rgb;
-      c = c * vCrtGain; c = mix(c, hb * 0.25 * vCrtGain, 0.24);
-      // An old tube: crushed blacks, a shoulder that clips, and gain noise in the dark.
-      c = max(c - 0.035, 0.0); c = c * c * 3.4 / (c * c * 2.6 + c * 1.5 + 0.10);
-    }
-    float bar = 0.5 + 0.5 * sin((u.y + uTime * 0.11) * 6.2832); c *= 0.93 + 0.10 * bar;
-    vec3 sn = snow(u, uTime); c += sn * (0.045 + 0.55 * uDead.w + 0.5 * uFlicker + (uScopeOn > 0.5 ? 0.0 : 0.35));
-    float ln = u.y * 150.0, fl = fwidth(ln); c *= 1.0 - 0.42 * (0.5 + 0.5 * cos(ln * 6.2832)) * smoothstep(1.0, 0.35, fl);
-    c = mix(c, vec3(0.0), step(0.5, uDead.x) * smoothstep(0.012, 0.006, abs(u.y - 0.31)));
-    vec2 v2 = u * 2.0 - 1.0; float vg = 1.0 - 0.34 * dot(v2 * v2, v2 * v2); float md = length(max(abs(v2) - vec2(0.965, 0.945), 0.0) * vec2(1.6, 1.0)); vg *= smoothstep(0.035, 0.0, md);
-    emi = (crtPhosphor(c) * 0.62 + vec3(0.0045, 0.0075, 0.0075)) * vg * juice; alb = vec3(0.022, 0.026, 0.025); rough = 0.35;
-  } else if (id == ${INST.SIGNATURE}) {
-    // Six columns of how loud the ship is. Long-persistence amber.
-    float c = 0.0, e = px; vec2 q = u; q.x += (h21(vec2(floor(q.y * 90.0), floor(uTime * 24.0))) - 0.5) * 0.02 * uFlicker;
-    float X = (q.x - 0.055) / 0.735;
-    if (X > 0.0 && X < 1.0) {
-      float lx = X * 125.0, k = clamp(floor(lx / 22.0), 0.0, 5.0), cx = (lx - k * 22.0 - 7.5) / 7.5; int ki = int(k);
-      if (q.y > 0.05 && q.y < 0.17) c += texture(uAtlas, place(${PL('s_sig')}, vec2(0.05 + 0.90 * X, (q.y - 0.05) / 0.12))).r * 0.75;
-      float y = (q.y - 0.215) / 0.70, val = uGauge[8 + ki] + (h21(vec2(k, floor(uTime * 12.0))) - 0.5) * 0.018;
-      if (y > 0.0 && y < 1.0) {
-        float s = y * 14.0, i = floor(s), f = fract(s), on = step((i + 0.35) / 14.0, val);
-        float cell = smoothstep(0.98, 0.90, abs(cx)) * smoothstep(0.10, 0.20, f) * smoothstep(0.96, 0.86, f);
-        float hot = step(10.0, i); if (uDead.y > 0.5 && ki == 3) on *= step(0.5, h11(i + floor(uTime * 3.0)));
-        c += cell * (on * (0.75 + 0.55 * hot) + 0.050);
+    if (k == 0) {
+      vec3 a = atlas(${PL('flight')}, q, gx, gy); c = a.r * WHITE + a.g * TEAL * 0.85 + a.b * AMBER;
+      vec2 p = (q - vec2(${SCR.flight.dial[0]}, ${SCR.flight.dial[1]})) * vec2(A, 1.0) / ${SCR.flight.dial[2].toFixed(4)}; float e = w.y / ${SCR.flight.dial[2].toFixed(4)};
+      float th = mix(${SCR.flight.sweep[0].toFixed(5)}, ${SCR.flight.sweep[1].toFixed(5)}, uGauge[0]); vec2 d = vec2(sin(th), -cos(th));
+      float nd = min(seg(p, vec2(0.0), d * 0.70) - 0.016, length(p) - 0.060); c = mix(c, AMBER * 1.15, clamp(0.5 - nd / e, 0.0, 1.0));
+      c += WHITE * 1.1 * number(uNum.x, 3, false, q, vec2(${SCR.flight.speed[0]} + 1.5 * ${(DIGIT.w / DIGIT.cap * SCR.flight.speed[2]).toFixed(5)} / A, ${SCR.flight.speed[1]}), ${SCR.flight.speed[2]}, A, gx, gy);
+      c += AMBER * 1.1 * number(uNum.y, 3, true, q, vec2(${SCR.flight.thrust[0]}, ${SCR.flight.thrust[1]}), ${SCR.flight.thrust[2]}, A, gx, gy);
+      { // thrust, asked for
+        const vec4 b = vec4(${SCR.flight.ladder.slice(0, 4).map((v) => v.toFixed(4)).join(', ')}); const float N = ${SCR.flight.ladder[4]}.0; float s = (b.w - q.y) / (b.w - b.y) * N, i = floor(s);
+        if (i >= 0.0 && i < N) { float x = span(q.x, b.x, b.z, w.x) * span(fract(s), 0.16, 0.84, w.y / (b.w - b.y) * N), on = step(i + 0.5, uGauge[2] * N); c += x * mix(TEAL * 0.13, uGauge[7] > 0.3 ? AMBER : vec3(0.36, 0.86, 0.72), on); }
+      }
+      float bad = uSay[1].y, blink = bad > 1.5 ? step(0.35, fract(uTime * 1.9)) : 1.0;
+      c += (bad > 0.5 ? AMBER * 1.2 : WHITE) * blink * word(uSay[0].x, q, vec2(0.962, ${SCR.flight.foot}), 0.038, A, 1.0, gx, gy);
+    } else if (k == 1) {
+      vec3 a = atlas(${PL('audio')}, q, gx, gy); c = a.r * WHITE + a.g * TEAL * 0.85 + a.b * AMBER;
+      { // six channels, in the order signature.js keeps them
+        float x = (q.x - ${SCR.audio.col[0]}) / ${SCR.audio.col[1]}, i = floor(x), N = ${SCR.audio.bars[2]}.0, s = (${SCR.audio.bars[1]} - q.y) / ${(SCR.audio.bars[1] - SCR.audio.bars[0]).toFixed(4)} * N, j = floor(s);
+        if (i >= 0.0 && i < 6.0 && j >= 0.0 && j < N) {
+          float cell = span((x - i) * ${SCR.audio.col[1]}, 0.5 * ${(SCR.audio.col[1] - SCR.audio.col[2]).toFixed(4)}, 0.5 * ${(SCR.audio.col[1] + SCR.audio.col[2]).toFixed(4)}, w.x) * span(fract(s), 0.18, 0.82, w.y / ${(SCR.audio.bars[1] - SCR.audio.bars[0]).toFixed(4)} * N);
+          float val = uGauge[8 + int(i)] * N + (h21(vec2(i, floor(uTime * 12.0))) - 0.5) * 0.5, on = step(j + 0.5, val), hot = step(uNum.w * N, j + 0.5);
+          if (uDead.y > 0.5 && i == 3.0) on *= step(0.5, h11(j + floor(uTime * 3.0)));
+          c += cell * mix(TEAL * 0.115, mix(vec3(0.36, 0.86, 0.72), AMBER * 1.15, hot), on);
+        }
+      }
+      { // the trace: bearing across, port to starboard, and how much of the hull is ringing
+        const vec4 b = vec4(${SCR.audio.trace.map((v) => v.toFixed(4)).join(', ')}); float x = (q.x - b.x) / (b.y - b.x) * ${NWAVE - 1}.0; int i = int(floor(x));
+        if (x > 0.0 && x < ${NWAVE - 1}.0 && q.y > b.z - 0.02 && q.y < b.w + 0.03) {
+          vec2 sc = vec2((b.y - b.x) * A / ${NWAVE - 1}.0, b.w - b.z), p = vec2(fract(x) * sc.x, b.w - q.y); float d = 9.0;
+          for (int j = -1; j <= 1; j++) d = min(d, seg(p, vec2(float(j) * sc.x, wave(i + j) * sc.y), vec2(float(j + 1) * sc.x, wave(i + j + 1) * sc.y)));
+          float y = p.y / sc.y; c += mix(vec3(0.30, 0.80, 0.66), AMBER * 1.2, smoothstep(0.42, 0.75, y)) * (clamp(0.5 - (d - 0.0022) / w.y, 0.0, 1.0) + 0.14 * exp(-d * 70.0));
+        }
+      }
+      float bad = uSay[1].z; c += (bad > 0.5 ? AMBER * 1.2 : WHITE) * (bad > 1.5 ? step(0.35, fract(uTime * 1.9)) : 1.0) * word(uSay[0].y, q, vec2(0.960, ${SCR.audio.foot}), 0.034, A, 1.0, gx, gy);
+    } else if (uAft < 0.5) {
+      vec3 a = atlas(${PL('cloud')}, q, gx, gy); c = a.r * WHITE + a.g * TEAL * 0.85 + a.b * AMBER;
+      c += (uSay[0].z > ${SAY.ON}.0 - 0.5 ? WHITE : TEAL) * word(uSay[0].z, q, vec2(0.945, ${SCR.cloud.row[0]}), 0.036, A, 1.0, gx, gy);
+      c += (uSay[0].w > ${SAY.SCAN}.0 + 0.5 ? AMBER * 1.1 : WHITE) * word(uSay[0].w, q, vec2(0.945, ${SCR.cloud.row[1]}), 0.036, A, 1.0, gx, gy);
+      c += (uNum.z < 20.0 ? AMBER * 1.2 : WHITE) * number(uNum.z, 3, true, q, vec2(0.945, ${SCR.cloud.row[2]}), 0.038, A, gx, gy);
+      const vec4 b = vec4(${SCR.cloud.bar.slice(0, 4).map((v) => v.toFixed(4)).join(', ')}); const float N = ${SCR.cloud.bar[4]}.0; float s = (q.x - b.x) / (b.z - b.x) * N, i = floor(s);
+      if (i >= 0.0 && i < N) { float v = uGauge[3] * N + (h11(floor(uTime * 9.0)) - 0.5) * 0.8 + 0.6; c += span(q.y, b.y, b.w, w.y) * span(fract(s), 0.18, 0.82, w.x / (b.z - b.x) * N) * mix(TEAL * 0.16, vec3(0.30, 0.80, 0.66), step(i + 0.5, v)); }
+      c += WHITE * word(uSay[1].x, q, vec2(${SCR.cloud.word[0]}, ${SCR.cloud.word[1]}), 0.044, A, 0.0, gx, gy);
+    } else {
+      // It has cut to the camera on the tail, by itself. Hard cut, picture not
+      // yet locked: a frame of nothing, then two rolls, slowing.
+      const vec4 b = vec4(${SCR.aft.box.map((v) => v.toFixed(4)).join(', ')}); vec2 p = (q - b.xy) / (b.zw - b.xy); float t = uCut;
+      vec3 a = atlas(${PL('aft')}, q, gx, gy); c = a.r * WHITE + a.g * TEAL * 0.6 + a.b * AMBER * 1.1;
+      if (p.x > 0.0 && p.x < 1.0 && p.y > 0.0 && p.y < 1.0) {
+        float slip = 2.3 * exp(-t * 3.4) * step(t, 2.0); p.y = fract(p.y + slip); float bar = slip > 0.01 ? smoothstep(0.055, 0.040, abs(p.y - 0.96)) : 0.0;
+        p.x += (h21(vec2(floor(p.y * 120.0), fr)) - 0.5) * (0.0040 + 0.05 * exp(-t * 6.0) + 0.03 * uFlicker);
+        vec2 su = vec2(mix(p.x, 1.0 - p.x, uScopeMirror), 1.0 - p.y), tx = vec2(1.0 / 256.0, 1.0 / 160.0); vec3 g = vec3(0.0);
+        if (uScopeOn > 0.5) {
+          g = textureLod(uScope, su, 0.0).rgb * 0.52 + (textureLod(uScope, su + tx * vec2(1.6, 0.0), 0.0).rgb + textureLod(uScope, su - tx * vec2(1.6, 0.0), 0.0).rgb) * 0.15 + (textureLod(uScope, su + tx * vec2(0.0, 1.8), 0.0).rgb + textureLod(uScope, su - tx * vec2(0.0, 1.8), 0.0).rgb) * 0.09;
+          vec3 hb = textureLod(uScope, su + tx * vec2(5.0, 4.0), 0.0).rgb + textureLod(uScope, su + tx * vec2(-5.0, 4.0), 0.0).rgb + textureLod(uScope, su + tx * vec2(5.0, -4.0), 0.0).rgb + textureLod(uScope, su + tx * vec2(-5.0, -4.0), 0.0).rgb;
+          g = mix(g * vCrtGain, hb * 0.25 * vCrtGain, 0.24);
+          // Crushed blacks, a shoulder that clips, gain noise in the dark.
+          g = max(g - 0.035, 0.0); g = g * g * 3.4 / (g * g * 2.6 + g * 1.5 + 0.10);
+        } else c += WHITE * word(${SAY.NOPIC}.0, q, vec2(0.40, 0.55), 0.040, A, 0.0, gx, gy);
+        g = crtPhosphor(g) * (1.0 - bar) + snow(p, uTime) * (0.045 + 0.55 * uDead.w + 0.5 * uFlicker + (uScopeOn > 0.5 ? 0.0 : 0.30) + 0.8 * exp(-t * 9.0));
+        float ln = p.y * 132.0; g *= 1.0 - 0.40 * (0.5 + 0.5 * cos(ln * 6.2832)) * smoothstep(1.0, 0.35, w.y / (b.w - b.y) * 132.0);
+        c += g * 0.72 * (1.0 - 0.25 * dot(p - 0.5, p - 0.5) * 2.0);
       }
     }
-    // Total exposure: a tall bar on its own at the right, with a mark where it starts to matter.
-    float bx = abs(q.x - 0.885) / 0.040, by = (q.y - 0.10) / 0.815; if (by > 0.0 && by < 1.0) { c += smoothstep(1.0, 0.86, bx) * (step(by, uGauge[14]) * (0.70 + 0.4 * by) + 0.045); c += smoothstep(1.9, 1.8, bx) * step(1.15, bx) * smoothstep(0.012, 0.004, abs(by - 0.55)) * 0.8; }
-    float ln = u.y * 96.0; c *= 1.0 - 0.38 * (0.5 + 0.5 * cos(ln * 6.2832)) * smoothstep(1.0, 0.35, fwidth(ln));
-    c += 0.030 * vnoise(u * vec2(300.0, 200.0) + uTime * 40.0);
-    vec2 v2 = u * 2.0 - 1.0; float vg = 1.0 - 0.30 * dot(v2 * v2, v2 * v2);
-    emi = (AMBER * c * 0.44 + vec3(1.0, 0.75, 0.35) * c * c * 0.10 + AMBER * 0.010) * vg * juice; alb = vec3(0.020, 0.016, 0.012); rough = 0.35;
-  } else if (id == ${INST.BEARING}) {
-    // The hydrophone recorder: bearing around, time inward. Newest at the rim. A
-    // contact is a thickening in the hiss, seconds old, a hand wide, and wrong.
-    float r = length(u), th = atan(u.x, u.y); float ring = (0.93 - r) / 0.72 * ${(HISTORY - 1).toFixed(1)} + uTraceT; float k = floor(ring);
-    float c = 0.0;
-    if (r < 0.945 && r > 0.16) {
-      float hiss = vnoise(vec2(th * 9.0 + 40.0, k * 7.7)) * 0.6 + vnoise(vec2(th * 34.0 + 90.0, k * 3.1 + 5.0)) * 0.4; hiss = pow(hiss, 3.2) * 0.62;
-      int i0 = clamp(int(k), 0, ${HISTORY - 1}); vec2 h = uTrace[i0]; vec2 h1 = uTrace[min(i0 + 1, ${HISTORY - 1})]; h = mix(h, h1, 0.35 * fract(ring));
-      float d = abs(mod(th - h.x + PI, 2.0 * PI) - PI), wd = mix(0.50, 0.24, h.y);
-      float lobe = exp(-d * d / (wd * wd)) * h.y; float grain = vnoise(vec2(th * 26.0, k * 11.0 + 3.0));
-      c = hiss * (0.34 + 0.5 * h.y) + lobe * (0.70 + 1.60 * grain); c *= mix(1.0, 0.22, clamp((ring) / ${(HISTORY - 1).toFixed(1)}, 0.0, 1.0));
-      c *= 0.72 + 0.28 * smoothstep(0.0, 0.25, fract(ring));
-      float sw = fract(uTime * 0.21) * 6.2832 - PI, ds = mod(sw - th, 6.2832); c += exp(-ds * 3.0) * 0.10 + exp(-ds * 40.0) * 0.22;
-    }
-    vec3 art = dialArt(${PL('d_bearing')}, u + par * 0.03); c *= 1.0 - 0.5 * uFlicker * h11(floor(uTime * 30.0));
-    vec3 ph = mix(vec3(0.16, 0.92, 0.40), vec3(0.45, 0.85, 1.0), clamp(c * 0.7 - 0.2, 0.0, 0.7));
-    emi = (ph * c * 0.42 + vec3(0.003, 0.010, 0.006) + art.r * GLOW * 0.050) * juice * smoothstep(0.985, 0.965, r); alb = mix(vec3(0.030, 0.040, 0.034), vec3(0.55, 0.52, 0.44), art.r); rough = 0.35;
-  } else if (id == ${INST.COMPASS}) {
-    vec4 r = ${PL('d_card')}; vec3 art = texture(uAtlas, r.xy + r.zw * vec2(fract((uHeading + u.x * 0.80) / 6.2832), clamp(1.0 - u.y, 0.02, 0.98))).rgb;
-    alb = mix(vec3(0.022), vec3(0.60, 0.56, 0.46), art.r); emi = art.r * GLOW * 0.10 * glim;
-    float lub = smoothstep(0.030 + px, 0.030 - px, abs(u.x + par.x * 0.10)); alb = mix(alb, vec3(0.6, 0.3, 0.03), lub); emi = mix(emi, AMBER * 0.10 * glim, lub);
-  } else if (id >= ${INST.LAMP} && id < ${INST.LAMP + LAMPS.length}) {
-    int k = id - ${INST.LAMP}; float on = (k < 4 ? uLamp[0][k] : uLamp[1][k - 4]) * juice;
-    vec3 c = k == 0 || k == 3 ? vec3(1.0, 0.075, 0.020) : k == 1 ? vec3(1.0, 0.36, 0.05) : k == 2 ? vec3(0.90, 0.95, 0.85) : k == 4 ? vec3(0.20, 1.0, 0.36) : vec3(1.0, 0.52, 0.10);
-    float fac = 0.78 + 0.22 * cos(atan(u.y, u.x) * 6.0) * length(u); float core = 0.55 + 0.75 * pow(max(1.0 - length(u + par * 0.25), 0.0), 1.5);
-    alb = c * 0.16 + 0.010; emi = c * on * fac * core * (k == 3 ? 1.5 : 0.85) + c * 0.004; coat = 1.0; rough = 0.3;
-  } else if (id == ${INST.ALARM}) {
-    // Ribbed red glass over a turning reflector.
-    float rib = 0.70 + 0.30 * cos(u.x * 28.0 * 6.2832); vec3 L = normalize(vec3(cos(uTime * 5.4), 0.2, sin(uTime * 5.4))); float beam = pow(max(dot(ng, L), 0.0), 3.0);
-    float face = pow(max(dot(ng, V), 0.0), 1.4);
-    alb = vec3(0.150, 0.010, 0.006); emi = vec3(1.0, 0.040, 0.012) * (uAlarm * (0.55 + 1.9 * beam + 1.6 * face) * rib + 0.006); coat = 1.0; rough = 0.25;
-  } else if (id == ${INST.BULB}) {
-    alb = vec3(0.4); emi = vec3(1.0, 0.63, 0.30) * 5.5 * juice; coat = 1.0; rough = 0.2;
-  } else if (id == ${INST.FLOOD}) {
-    alb = vec3(0.3); emi = vec3(1.0, 0.56, 0.24) * 1.1 * juice;
+    // Faults: dead lines, snow, and a pool of nothing round the pit of a crack.
+    c = mix(c, vec3(0.0), step(0.5, uDead.x) * smoothstep(0.010, 0.005, abs(q.y - 0.31 - 0.17 * float(k)))); c += snow(u + sk, uTime).x * TEAL * (0.35 * uDead.w + 0.22 * uFlicker);
+    if (broke > 0.0) { float dead = smoothstep(0.20, 0.13, ck.y + 0.06 * vnoise(q * 40.0)), bleed = step(0.90 - 0.10 * broke, h11(floor(q.x * 120.0) + sk)) * smoothstep(0.9, 0.2, ck.y); c = mix(c, TEAL * 0.22, bleed * 0.8); c *= 1.0 - dead; }
+    c *= 0.965 + 0.035 * sin((q.y + uTime * 0.13) * 6.2832);
+    emi = (c * 0.80 + vec3(0.0010, 0.0036, 0.0032)) * juice; alb = vec3(0.012, 0.014, 0.014); rough = 0.35;
+  } else if (id >= ${INST.GLOW} && id < ${INST.GLOW + EMITTERS}) {
+    // A lens with a lamp behind it. How it looks is capped; what it throws is not.
+    vec3 e = uEmit[id - ${INST.GLOW}]; float L = max(e.r, max(e.g, e.b)); bool red = id == ${INST.GLOW + EMIT.ALARM};
+    float hot = red ? 0.72 + 0.28 * cos(u.x * 40.0 * 6.2832) : 0.62 + 0.55 * smoothstep(0.0, 0.5, 1.0 - abs(u.y * 2.0 - 1.0));
+    alb = red ? vec3(0.075, 0.010, 0.008) : vec3(0.24, 0.19, 0.13); coat = 1.0; rough = 0.28;
+    emi = e / max(L, 1e-3) * (red ? 5.0 : 2.3) * (1.0 - exp(-L / (red ? 160.0 : 40.0))) * hot; emi += dot(emi, vec3(0.3, 0.5, 0.2)) * vec3(0.05, 0.035, 0.02) * hot;
   } else {
-    vec4 a = texture(uAtlas, u); vec4 s = det(vP.xy * 5.0 + vP.z, 1.0), b = det(vP.yx * 2.7 + vP.z, 0.0); float worn = smoothstep(0.80, 0.55, b.a * 0.6 + det(vP.xy * 7.0, 5.0).b * 0.5);
-    vec3 base = vec3(0.022, 0.022, 0.023), ink = vec3(0.56, 0.54, 0.47); rough = 0.46; float cover = a.r * mix(0.55, 1.0, worn);
-    if (id == ${INST.STENCIL_SAGE}) { base = ${vecOf('sage')} * (0.86 + 0.28 * b.a); ink = vec3(0.030, 0.034, 0.034); rough = 0.55; }
+    vec4 a = texture(uAtlas, u); vec4 s = det(vP.xy * 5.0 + vP.z, ${DETAIL.SCRATCH}.0), b = det(vP.yx * 2.7 + vP.z, ${DETAIL.HAMMER}.0); float worn = smoothstep(0.86, 0.58, b.a * 0.6 + det(vP.xy * 7.0, ${DETAIL.CHIP}.0).b * 0.5);
+    vec3 base = vec3(0.022, 0.022, 0.023), ink = vec3(0.56, 0.54, 0.47); rough = 0.46; float cover = a.r * mix(0.35, 1.0, worn);
+    if (id == ${INST.STENCIL_GREEN}) { base = ${vecOf('green')} * (0.86 + 0.28 * b.a); ink = vec3(0.026, 0.030, 0.026); }
+    else if (id == ${INST.STENCIL_NAVY}) { base = ${vecOf('navy')} * (0.86 + 0.28 * b.a); ink = vec3(0.30, 0.31, 0.31); cover *= 0.8; }
     else if (id == ${INST.PLATE_ALU}) { base = vec3(0.50, 0.50, 0.485) * (0.75 + 0.35 * s.a); ink = vec3(0.030); metal = 1.0 - cover; rough = 0.36 + 0.2 * (b.a - 0.5); }
-    else if (id == ${INST.PLATE_YELLOW}) { base = vec3(0.52, 0.33, 0.035) * (0.7 + 0.45 * b.a); ink = vec3(0.022); }
-    else if (id == ${INST.PLATE_RED}) { base = vec3(0.33, 0.030, 0.018) * (0.7 + 0.45 * b.a); ink = vec3(0.60, 0.57, 0.50); }
-    else if (id == ${INST.CHART}) { base = vec3(0.60, 0.545, 0.415) * mix(vec3(1.0), vec3(0.80, 0.66, 0.46), smoothstep(0.45, 0.85, b.a) * 0.6); base = mix(base, vec3(0.085, 0.10, 0.14), a.b * 0.62); ink = vec3(0.42, 0.032, 0.022); cover = a.g * (0.55 + 0.45 * s.a); rough = 0.88; }
-    else if (id == ${INST.TAPE}) { base = vec3(0.56, 0.50, 0.36) * (0.8 + 0.3 * b.a); ink = vec3(0.045, 0.05, 0.10); cover = a.r; rough = 0.8; }
-    else if (id == ${INST.PHOTO}) { base = vec3(0.60, 0.53, 0.40); vec2 e = u; ink = vec3(0.55, 0.42, 0.28) * a.r; cover = step(0.012, a.r); rough = 0.35; coat = 0.35; }
-    // Overhead legends are lit from behind, badly.
-    if (id == ${INST.PLATE_BLACK} && vP.y > 0.9) emi = a.r * GLOW * 0.050 * glim;
     alb = mix(base, ink, cover); bump = (s.xy * 2.0 - 1.0) * 0.15;
   }
 #endif
@@ -373,9 +363,9 @@ void main() {
 
   // Dirt lives where the baker says nothing can reach, and dust where it falls.
 #ifndef INST
-  float corner = 1.0 - smoothstep(0.25, 0.92, L.ao); vec4 gd = det(vP.xz * 2.3 + vP.y, 5.0);
+  float corner = 1.0 - smoothstep(0.25, 0.92, L.ao); vec4 gd = det(vP.xz * 2.3 + vP.y, ${DETAIL.CHIP}.0);
   float gr = clamp(corner * (0.55 + 0.9 * gd.b) , 0.0, 1.0) * film; alb = mix(alb, vec3(0.018, 0.016, 0.013), gr * 0.72); rough = mix(rough, 0.92, gr * 0.7); metal *= 1.0 - gr * 0.6; coat *= 1.0 - gr;
-  float dust = smoothstep(0.45, 0.95, ng.y) * smoothstep(0.35, 0.75, gd.a + 0.25) * (kind == 1 ? 0.12 : 0.26) * (1.0 - vWear); alb = mix(alb, vec3(0.215, 0.205, 0.180), dust); rough = mix(rough, 0.95, dust); coat *= 1.0 - dust;
+  float dust = smoothstep(0.45, 0.95, ng.y) * smoothstep(0.35, 0.75, gd.a + 0.25) * (kind == 1 ? 0.10 : 0.14) * (1.0 - 0.7 * vWet) * (1.0 - vWear); alb = mix(alb, vec3(0.215, 0.205, 0.180), dust); rough = mix(rough, 0.95, dust); coat *= 1.0 - dust;
 #endif
   rough = clamp(rough, 0.07, 1.0);
   // Normals that vary inside a pixel are roughness. This is what stops bevels sparkling.
@@ -391,11 +381,11 @@ void main() {
   vec3 R = reflect(-V, nr); R = normalize(mix(R, n, rough * rough * 0.6));
   vec3 room = bnc * 1.15 + L.lamp * 0.8;
   float pv = portals(vP, R, 0.02 + rough * rough * 1.1) * open;
-  vec3 mir = mix(room, env_radiance(R, rough) * uSkyGain, pv);
+  vec3 mir = mix(room, env_radiance(R, rough) * uSpecGain + skylight(R), pv);
   vec2 ab = envBRDF(rough, nv); col += mir * (f0 * ab.x + ab.y) * so * mix(cav, 1.0, 0.5);
   if (coat > 0.01) {
     float nc = clamp(dot(ng, V), 0.02, 1.0), F = (0.04 + 0.96 * pow(1.0 - nc, 5.0)) * coat; vec3 Rc = reflect(-V, normalize(mix(ng, n, 0.25)));
-    col = col * (1.0 - F) + mix(room, env_radiance(Rc, 0.12) * uSkyGain, portals(vP, Rc, 0.03) * open) * F * so;
+    col = col * (1.0 - F) + mix(room, env_radiance(Rc, 0.12) * uSpecGain + skylight(Rc), portals(vP, Rc, 0.03) * open) * F * so;
   }
 
   for (int i = 0; i < ${NLUM}; i++) {
@@ -408,11 +398,18 @@ void main() {
     if (coat > 0.01) c += vec3(0.04) * coat * min(ggx(ng, V, uLDir[i], 0.02), 40.0) * PI * 0.35;
     col += c * uLCol[i] * s;
   }
-  // Highlights of the lamps themselves, on anything smooth enough to show one.
-  for (int i = 2; i < ${EMITTERS}; i++) {
-    vec3 e = uEmit[i]; if (i == 2) e *= crtPhosphor(vCrt); if (max(e.r, max(e.g, e.b)) < 0.003 || i == 5) continue;
-    vec3 l = uEmitP[i] - vP; float d2 = dot(l, l); l *= inversesqrt(d2); float a = clamp(rough * rough + 0.03 / sqrt(d2), 0.03, 1.0);
-    float k = ggx(n, V, l, a) * (i == 2 ? 0.0140 : i == 3 ? 0.0024 : 0.0006) / d2; col += e * f0 * k * smoothstep(0.0, 0.25, dot(ng, l)) * so;
+  // Highlights of the lamps. Each is a line; the point of it nearest the
+  // reflected ray stands for the rest. Seen or not is the baker's word.
+  vec3 Rm = reflect(-V, n);
+  for (int i = 0; i < ${NHOOD + NSIDE}; i++) {
+    int j = i < ${NHOOD} || vP.x < 0.0 ? i : i + ${NSIDE}; vec4 a = uLamps[j * 2], b = uLamps[j * 2 + 1]; int g = int(b.w + 0.5); vec3 e = uEmit[g];
+    if (L.E[g] < 2e-4 || e.r < 0.01) continue;
+    vec3 l0 = a.xyz - vP, ld = b.xyz - a.xyz; float rl = dot(Rm, ld), ll = dot(ld, ld), t = clamp((dot(Rm, l0) * rl - dot(l0, ld)) / max(ll - rl * rl, 1e-6), 0.0, 1.0);
+    vec3 l = l0 + ld * t, x = dot(l, Rm) * Rm - l; l += x * clamp(a.w / max(length(x), 1e-5), 0.0, 1.0); float d = length(l); l /= d; float up = dot(ng, l); if (up <= 0.0) continue;
+    float al = rough * rough, om = min(2.0 * a.w * sqrt(ll) / (d * d), 1.5), seen = clamp(L.E[g] * 12.0 / om, 0.0, 1.0) * smoothstep(0.0, 0.12, up) * so;
+    float k = ggx(n, V, l, clamp(al + a.w / (2.0 * d), 0.02, 1.0)) * om * al / (al + sqrt(ll) / (3.0 * d)); vec3 Fl = f0 + (1.0 - f0) * pow(1.0 - max(dot(normalize(V + l), V), 0.0), 5.0);
+    col += e * Fl * min(k, 1.0) * seen;
+    if (coat > 0.15) col += e * (0.04 * coat) * min(ggx(ng, V, l, clamp(0.02 + a.w / (2.0 * d), 0.02, 1.0)) * om * 0.02 / (0.02 + sqrt(ll) / (3.0 * d)), 1.0) * seen;
   }
   fragColor = vec4(max(col + emi, vec3(0.0)), 1.0);
 }
@@ -433,31 +430,28 @@ in vec3 vP; in vec3 vN; in vec2 vUv; flat in float vKind; flat in float vSeed;
 layout(location = 0) out vec4 fragColor;
 ${ENV_GLSL}
 ${COMMON}
-uniform sampler2DArray uDetail; uniform vec3 uEmit[${EMITTERS}]; uniform vec3 uEmitP[${EMITTERS}];
+uniform sampler2DArray uDetail; uniform vec3 uEmit[${EMITTERS}]; uniform vec3 uEmitP[${EMITTERS}]; uniform vec3 uCrack;
 void main() {
   vec3 n = normalize(vN), V = normalize(uEye - vP); if (dot(n, V) < 0.0) n = -n;
   vec3 R = reflect(-V, n); float nv = clamp(dot(n, V), 0.0, 1.0), F = 0.042 + 0.958 * pow(1.0 - nv, 5.0); vec3 c = vec3(0.0); float a = 0.0;
-  if (vKind < 0.5 || vKind > 1.5) {
-    // Watch-glass: the windows, bent by its dome; fingerprints; a tide line of dust.
-    vec4 s = texture(uDetail, vec3(vUv * 0.35 + vSeed * 0.13, 0.0)), k = texture(uDetail, vec3(vUv * 0.6 + vSeed * 0.31, 1.0));
-    float smear = smoothstep(0.42, 0.80, s.a), rim = smoothstep(0.72, 1.0, length(vUv));
-    float pv = portals(vP, R, 0.010 + 0.05 * smear);
-    c = env_radiance(R, 0.10 + 0.25 * smear) * uSkyGain * pv * F * 1.6;
-    vec3 amb = max(env_irradiance(n), vec3(0.0)) * uSkyGain * 0.10 
-      // Levels the baker found at the dials and at the tube. The tube has to stay legible in a red room.
-      + uEmit[5] * (vKind > 1.5 ? 0.00002 : 0.004) + uEmit[3] * 0.00005;
-    float d = 0.012 + 0.030 * smear + 0.11 * rim * (0.5 + s.b) + 0.16 * smoothstep(0.44, 0.30, k.b); c += amb * d * 0.8; a = d * 0.35;
-    for (int i = 0; i < ${NLUM}; i++) { float p = portals(vP, uLDir[i], 0.02); c += uLCol[i] * p * (0.04 * min(ggx(n, V, uLDir[i], 0.012 + 0.03 * smear), 60.0) + d * 0.10 * max(dot(n, uLDir[i]), 0.0)); }
+  if (vKind > 1.5) {
+    // A display's front glass: fingerprints, a tide line of dust, the window if
+    // it can be seen in there, and cracks, which catch whatever light there is.
+    int k = int(vKind + 0.5) - 2; float A = k == 0 ? ${(DISPLAYS[0].gx / DISPLAYS[0].gy).toFixed(5)} : k == 1 ? ${(DISPLAYS[1].gx / DISPLAYS[1].gy).toFixed(5)} : ${(DISPLAYS[2].gx / DISPLAYS[2].gy).toFixed(5)}, broke = k == 0 ? uCrack.x : k == 1 ? uCrack.y : uCrack.z;
+    vec4 s = texture(uDetail, vec3(vUv * vec2(A, 1.0) * 0.55 + float(k) * 0.37, ${DETAIL.HAMMER}.0)), h = texture(uDetail, vec3(vUv * vec2(A, 1.0) * 0.9 + float(k) * 0.31, ${DETAIL.SCRATCH}.0));
+    float smear = smoothstep(0.42, 0.80, s.a); vec2 e2 = abs(vUv * 2.0 - 1.0); float rim = smoothstep(0.90, 1.0, max(e2.x, e2.y));
+    float pv = portals(vP, R, 0.010 + 0.05 * smear); c = env_radiance(R, 0.10 + 0.25 * smear) * pv * F * (0.6 + 1.4 * smear);   // coated
+    vec3 amb = max(env_irradiance(n), vec3(0.0)) * 0.12 + uEmit[${EMIT.HOOD_L} + k] * 0.0022 + uEmit[${EMIT.ALARM}] * 0.00002;
+    float d = 0.010 + 0.024 * smear + 0.08 * rim * (0.5 + s.b) + 0.10 * smoothstep(0.44, 0.30, h.b); c += amb * d * 0.8; a = d * 0.30;
+    vec2 pit = k == 0 ? vec2(0.78, 0.70) : k == 1 ? vec2(0.30, 0.38) : vec2(0.36, 0.60); vec2 ck = crackAt(vUv * vec2(A, 1.0), pit * vec2(A, 1.0), broke * 0.95, 5.0 + float(k) * 3.7);
+    float cr = max(ck.x, smoothstep(0.10, 0.02, ck.y) * step(0.5, vnoise(vUv * 160.0)) * step(0.001, broke)); c += (amb * 1.4 + vec3(0.006, 0.018, 0.016)) * cr; a = max(a, cr * 0.55);
+    for (int i = 0; i < ${NLUM}; i++) { float p = portals(vP, uLDir[i], 0.02); c += uLCol[i] * p * (0.04 * min(ggx(n, V, uLDir[i], 0.012 + 0.03 * smear), 60.0) + (d + cr) * 0.10 * max(dot(n, uLDir[i]), 0.0)); }
   } else {
     // Panes. The outside is already drawn, wet and scratched, by the pipeline;
     // what is added here is the inside of the ship hanging faintly in front of it.
-    float film = texture(uDetail, vec3(vP.xy * 1.3 + vP.z, 0.0)).a; vec3 e;
-    { // the red lamp's own ghost, small and soft
-      vec3 q = uEmitP[3] - vP; float t = dot(q, R), d = length(q - R * t), r = 0.030;
-      if (t > 0.0) c += uEmit[3] * 0.0035 * F * (smoothstep(r, r * 0.3, d) + 0.10 * exp(-d * d / (r * r * 9.0)));
-    }
+    float film = texture(uDetail, vec3(vP.xy * 1.3 + vP.z, ${DETAIL.HAMMER}.0)).a;
     // A red room is a red window.
-    c += uEmit[3] * 0.000030 * (0.92 + 0.16 * film) * (0.5 + 5.0 * F);
+    c += uEmit[${EMIT.ALARM}] * 0.000040 * (0.92 + 0.16 * film) * (0.5 + 5.0 * F);
   }
   fragColor = vec4(c, a);
 }

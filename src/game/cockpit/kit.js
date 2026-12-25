@@ -138,6 +138,43 @@ export function fillet(pts, { closed = false, seg = 3, guard = 0.006, sharp = fa
   return out;
 }
 
+/**
+ * A section for `mitre`: [a, b, radius] points, a outward from the edge, b
+ * toward the viewer, listed from the outside in so the normals face the viewer.
+ *
+ * Unlike `fillet`, the number of points depends only on which corners have a
+ * radius, never on how long anything is. Two beams of different widths then
+ * have matching sections, and can be mitred into each other.
+ */
+export function section(pts, { seg = 2, guard = 0.005 } = {}) {
+  const n = pts.length, out = [], L = [], D = [];
+  for (let i = 0; i < n - 1; i++) { const x = pts[i + 1][0] - pts[i][0], y = pts[i + 1][1] - pts[i][1], l = Math.hypot(x, y) || 1e-9; L.push(l); D.push([x / l, y / l]); }
+  const C = pts.map((p, i) => {
+    if (i === 0 || i === n - 1 || !p[2]) return { t: 0, r: 0 };
+    const u = D[i - 1], v = D[i], ang = Math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]), h = Math.abs(Math.tan(ang / 2)) || 1e-6;
+    const t = Math.min(p[2] * h, 0.45 * Math.min(L[i - 1], L[i])); return { t, r: t / h, ang };
+  });
+  for (let i = 0; i < n - 1; i++) {
+    const c0 = C[i], c1 = C[i + 1], d = D[i], na = d[1], nb = -d[0], s0 = c0.t, s1 = L[i] - c1.t, g = Math.min(guard, 0.3 * (s1 - s0));
+    const e = (s, w) => out.push({ a: pts[i][0] + d[0] * s, b: pts[i][1] + d[1] * s, na, nb, w });
+    e(s0, c0.r ? 1 : 0); if (c0.r) e(s0 + g, 0); if (c1.r) e(s1 - g, 0); e(s1, c1.r ? 1 : 0);
+    if (!c1.r) continue;
+    const sg = Math.sign(c1.ang), R = c1.r, sx = pts[i + 1][0] - d[0] * c1.t, sy = pts[i + 1][1] - d[1] * c1.t, cx = sx - d[1] * R * sg, cy = sy + d[0] * R * sg;
+    for (let j = 1; j < seg; j++) { const t = c1.ang * j / seg, co = Math.cos(t), si = Math.sin(t), dx = d[0] * co - d[1] * si, dy = d[0] * si + d[1] * co; out.push({ a: cx + dy * R * sg, b: cy - dx * R * sg, na: dy, nb: -dx, w: 1 }); }
+  }
+  return out;
+}
+
+/** Move a polygon's edges outward, by one distance or one per edge. */
+export function offset(poly, a) {
+  const n = poly.length, A = (i) => (Array.isArray(a) ? a[i] : a);
+  const N = poly.map((p, i) => { const q = poly[(i + 1) % n], x = q[0] - p[0], y = q[1] - p[1], l = Math.hypot(x, y); return [y / l, -x / l]; });
+  return poly.map((p, j) => { const e = (j - 1 + n) % n, u = N[e], v = N[j], det = u[0] * v[1] - u[1] * v[0]; return [p[0] + (A(e) * v[1] - A(j) * u[1]) / det, p[1] + (u[0] * A(j) - v[0] * A(e)) / det]; });
+}
+
+/** A rectangle with its corners cut off, counter-clockwise from the lower right. */
+export const cutRect = (hx, hy, c) => [[hx - c, -hy], [hx, -hy + c], [hx, hy - c], [hx - c, hy], [-hx + c, hy], [-hx, hy - c], [-hx, -hy + c], [-hx + c, -hy]];
+
 /** A rounded rectangle, counter-clockwise, as a closed profile. */
 export const rrect = (hx, hy, r, seg = 4, guard = 0.006) =>
   fillet([[-hx, -hy, r], [hx, -hy, r], [hx, hy, r], [-hx, hy, r]], { closed: true, seg, guard });
@@ -338,6 +375,44 @@ export class Kit {
       const r = ring[i], s = sec[j];
       return { p: at(f, r.a + r.na * s.a, r.b + r.nb * s.a, s.b), n: dirIn(f, r.na * s.na, r.nb * s.na, s.nb), w: s.w };
     }, o);
+  }
+
+  /**
+   * Drag a section round a polygon with true mitres: one flat-sided beam per
+   * edge. `poly` is [x, y] corners counter-clockwise in the frame, `secs` one
+   * section, or one per edge with the same number of points in each.
+   */
+  mitre(f, poly, secs, o = {}) {
+    const n = poly.length, S = (i) => (Array.isArray(secs[0]) ? secs[i] : secs);
+    const nrm = poly.map((p, i) => { const q = poly[(i + 1) % n], x = q[0] - p[0], y = q[1] - p[1], l = Math.hypot(x, y); return [y / l, -x / l, l]; });
+    const corner = (j, k) => {
+      const e = (j - 1 + n) % n, n1 = nrm[e], n2 = nrm[j], s1 = S(e)[k], s2 = S(j)[k], det = n1[0] * n2[1] - n1[1] * n2[0];
+      return [poly[j][0] + (s1.a * n2[1] - s2.a * n1[1]) / det, poly[j][1] + (n1[0] * s2.a - n2[0] * s1.a) / det, (s1.b + s2.b) / 2];
+    };
+    for (let i = 0; i < n; i++) {
+      if (o.only && !o.only.includes(i)) continue;
+      const s = S(i), N = nrm[i], g = Math.min(0.006, N[2] * 0.2) / N[2], U = [[0, 0.6], [g, 0], [1 - g, 0], [1, 0.6]];
+      this.grid(4, s.length, (u, k) => {
+        const p = mix(corner(i, k), corner((i + 1) % n, k), U[u][0]), q = s[k];
+        return { p: at(f, p[0], p[1], p[2]), n: dirIn(f, N[0] * q.na, N[1] * q.na, q.nb), w: Math.max(q.w, U[u][1] * (o.jointWear ?? 1)) };
+      }, o);
+    }
+    return this;
+  }
+
+  /** A slab with a polygon plan, its face at z = 0 and its back at -h, edges bevelled. */
+  slab(f, poly, h, bevel = 0.004, o = {}) {
+    this.mitre(f, poly, section([[0, -h], [0, 0, bevel], [-Math.max(bevel * 2.2, 0.005), 0]], { seg: o.seg || 2 }), o);
+    if (o.cap !== false) this.fan(f, offset(poly, -Math.max(bevel * 2.2, 0.005)), 0, { ...o });
+    if (o.base) this.fan(f, poly, -h, { ...o, back: true });
+    return this;
+  }
+
+  /** Fill a convex outline (a profile or [x, y] list in the frame's xy) at height z. */
+  fan(f, ring, z = 0, o = {}) {
+    const r = ring.map((q) => (Array.isArray(q) ? q : [q.a, q.b])); r.push(r[0]);
+    let x = 0, y = 0; for (let i = 0; i < r.length - 1; i++) { x += r[i][0]; y += r[i][1]; } x /= r.length - 1; y /= r.length - 1;
+    return this.grid(r.length, 2, (i, j) => ({ p: at(f, j ? r[i][0] : x, j ? r[i][1] : y, z), n: o.back ? mul(f.z, -1) : f.z, w: 0 }), o);
   }
 
   /** Drag a profile along arbitrary frames: a on x, b on y. */
