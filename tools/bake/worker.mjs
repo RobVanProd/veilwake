@@ -7,8 +7,9 @@
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { tracer } from './bvh.mjs';
+import { shBasis } from '../../src/game/cockpit/transfer.js';
 
-const { bvh, part, triUV, triPatch, tex, P, N, PART, out, amb, hits, HN, atlasW, atlasH, S, windows, emit, next, EM } = workerData;
+const { bvh, part, triUV, triPatch, tex, P, N, PART, out, amb, hits, HN, atlasW, atlasH, S, windows, emit, next, EM, eye } = workerData;
 const { trace, hit } = tracer(bvh, part);
 const total = tex.length, rows = 512, TAU = Math.PI * 2;
 const CH = 9 + EM;
@@ -18,7 +19,7 @@ const wt = windows.tris, wa = windows.cdf, wn = windows.tris.length;
 const planes = windows.planes;
 
 const Y = new Float64Array(9);
-const basis = (x, y, z) => { Y[0] = 0.282095; Y[1] = 0.488603 * y; Y[2] = 0.488603 * z; Y[3] = 0.488603 * x; Y[4] = 1.092548 * x * y; Y[5] = 1.092548 * y * z; Y[6] = 0.315392 * (3 * z * z - 1); Y[7] = 1.092548 * x * z; Y[8] = 0.546274 * (x * x - y * y); };
+const basis = (x, y, z) => shBasis(x, y, z, Y);
 /** Which opening a ray leaves through; returns the solid-angle density window sampling would have given it. */
 const leaves = (ox, oy, oz, dx, dy, dz) => {
   let pdf = -1;
@@ -34,7 +35,7 @@ const leaves = (ox, oy, oz, dx, dy, dz) => {
 };
 let seed = 1; const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) | 0; return (seed >>> 8) / 16777216; };
 const acc = new Float64Array(CH);
-let leaks = 0, rays = 0;
+let leaks = 0, rays = 0, seen = 0;
 
 for (;;) {
   const r0 = Atomics.add(next, 0, rows); if (r0 >= total) break;
@@ -44,7 +45,7 @@ for (;;) {
     const ox = px + nx * 4e-4, oy = py + ny * 4e-4, oz = pz + nz * 4e-4;
     const sg = nz >= 0 ? 1 : -1, a = -1 / (sg + nz), b = nx * ny * a;            // Duff et al. basis
     const tx = 1 + sg * nx * nx * a, ty = sg * b, tz = -sg * nx, bx = b, by = sg + ny * ny * a, bz = -ny;
-    acc.fill(0); let back = 0, near = 0, stored = 0; const j1 = rnd(), j2 = rnd(), nh = S.hemi, nw = S.window;
+    acc.fill(0); let gone = 0, back = 0, near = 0, stored = 0; const j1 = rnd(), j2 = rnd(), nh = S.hemi, nw = S.window;
     for (let s = 0; s < nh; s++) {
       // Stratified disc -> cosine hemisphere, R2 sequence with a per-texel shift.
       const u1 = (j1 + s * 0.7548776662466927) % 1, u2 = (j2 + s * 0.5698402909980532) % 1, r = Math.sqrt(u1), t = u2 * TAU, c = Math.sqrt(Math.max(1e-6, 1 - u1)), x = r * Math.cos(t), y = r * Math.sin(t);
@@ -60,9 +61,12 @@ for (;;) {
         continue;
       }
       if (stored < HN) hits[k * HN + stored++] = -1;
-      const pw = leaves(ox, oy, oz, dx, dy, dz); if (pw < 0) { leaks++; continue; }
+      const pw = leaves(ox, oy, oz, dx, dy, dz); if (pw < 0) { gone++; continue; }
       const ph = c / Math.PI, f = (c / Math.PI) / (nh * ph + nw * pw); basis(dx, dy, dz); for (let i = 0; i < 9; i++) acc[i] += Y[i] * f;
     }
+    // Only surfaces the pilot can see count toward the leak figure: the outsides of
+    // castings look at nothing and nobody looks at them.
+    { const ex = eye[0] - ox, ey = eye[1] - oy, ez = eye[2] - oz, l = Math.hypot(ex, ey, ez); if (ex * nx + ey * ny + ez * nz > 0 && !trace(ox, oy, oz, ex / l, ey / l, ez / l, l, true, own)) { seen++; leaks += gone / nh; } }
     for (let s = 0; s < nw; s++) {
       const pick = ((s + rnd()) / nw) * windows.area; let w = 0; while (w < wn - 1 && wa[w] < pick) w++;
       let u = rnd(), v = rnd(); if (u + v > 1) { u = 1 - u; v = 1 - v; } const T = wt[w];
@@ -87,5 +91,5 @@ for (;;) {
     while (stored < HN) hits[k * HN + stored++] = -1;
   }
 }
-parentPort.postMessage({ rays, leaks });
+parentPort.postMessage({ rays, leaks, seen });
 void triPatch;

@@ -65,3 +65,14 @@ export async function loadTransfer(url) {
   const raw = new Uint8Array(await new Response(new Blob([body]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
   return { head, data: unfilter(raw, head.w, head.h) };
 }
+
+/**
+ * The basis everything here is projected on. It has to be env_basis() in
+ * frame.glsl.js, term for term: the baker projects windows on this one and the
+ * shader dots the result with light projected on that one. The test runs both.
+ */
+export function shBasis(x, y, z, Y) {
+  Y[0] = 0.282095; Y[1] = 0.488603 * y; Y[2] = 0.488603 * z; Y[3] = 0.488603 * x;
+  Y[4] = 1.092548 * x * y; Y[5] = 1.092548 * y * z; Y[6] = 0.315392 * (3 * z * z - 1); Y[7] = 1.092548 * x * z; Y[8] = 0.546274 * (x * x - y * y);
+  return Y;
+}

@@ -27,7 +27,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { assemble, EMITTERS } from '../src/game/cockpit/model.js';
 import { MATERIALS, bakeAlbedo } from '../src/game/cockpit/materials.js';
-import { OPENINGS, openingUniforms, openingWorld } from '../src/game/cockpit/layout.js';
+import { EYE, OPENINGS, openingUniforms, openingWorld } from '../src/game/cockpit/layout.js';
 import { filter, join, LAYERS } from '../src/game/cockpit/transfer.js';
 import { buildBVH } from './bake/bvh.mjs';
 
@@ -90,10 +90,10 @@ const emit = Array.from({ length: EM }, () => ({ list: [], n: 0 }));
 
 // --- first hits -----------------------------------------------------------------
 const out = shared(Float32Array, n * CH), amb = shared(Float32Array, n * 2), hits = shared(Int32Array, n * HN), next = shared(Int32Array, 1);
-const data = { bvh, part, triUV, triPatch, tex, P, N, PART: PT, out, amb, hits, HN, atlasW: W, atlasH: H, S, windows, emit, next, EM };
+const data = { bvh, part, triUV, triPatch, tex, P, N, PART: PT, out, amb, hits, HN, atlasW: W, atlasH: H, S, windows, emit, next, EM, eye: EYE };
 const res = await Promise.all(Array.from({ length: WORKERS }, () => new Promise((ok, no) => { const w = new Worker(new URL('./bake/worker.mjs', import.meta.url), { workerData: data }); w.once('message', ok); w.once('error', no); })));
-const rays = res.reduce((a, r) => a + r.rays, 0), leaks = res.reduce((a, r) => a + r.leaks, 0);
-log(`${(rays / 1e6).toFixed(1)} M rays; ${(leaks / (n * S.hemi) * 100).toFixed(3)}% of hemisphere rays escaped the hull anywhere but a window`);
+const rays = res.reduce((a, r) => a + r.rays, 0), leak = res.reduce((a, r) => a + r.leaks, 0) / Math.max(1, res.reduce((a, r) => a + r.seen, 0));
+log(`${(rays / 1e6).toFixed(1)} M rays; from surfaces the pilot can see, ${(leak * 100).toFixed(3)}% leave the hull anywhere but a window`);
 
 // --- texels buried in other geometry ------------------------------------------
 // They see mostly backs of things. Fill them from their neighbours in the chart,
@@ -163,7 +163,7 @@ for (let k = 0; k < n; k++) {
   for (let i = 1; i < 4; i++) put(4, i - 1, id, ratio(bl(i), BM, 1.7321)); put(4, 3, id, root(E(k, 3), scales[5]));
   put(5, 0, id, root(E(k, 4), scales[6])); put(5, 1, id, root(E(k, 5), scales[7])); put(5, 2, id, 0); put(5, 3, id, 0);
 }
-const head = { w: W, h: H, layers: LAYERS, hash: kit.hash(), layout: kit.layoutHash(), scales: scales.map((v) => +v.toPrecision(6)), triangles: nt, texels: n, quality: FAST ? 'fast' : 'final', samples: S, leak: +(leaks / (n * S.hemi)).toFixed(6) };
+const head = { w: W, h: H, layers: LAYERS, hash: kit.hash(), layout: kit.layoutHash(), scales: scales.map((v) => +v.toPrecision(6)), triangles: nt, texels: n, quality: FAST ? 'fast' : 'final', samples: S, leak: +leak.toFixed(6) };
 const file = join(head, deflateRawSync(filter(px, W, H), { level: 9 }));
 mkdirSync(new URL('../assets/cockpit/', import.meta.url), { recursive: true }); writeFileSync(OUT, file);
 log(`${OUT}: ${(file.length / 1048576).toFixed(2)} MB, scales ${head.scales.join(' ')}`);
