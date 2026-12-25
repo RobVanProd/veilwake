@@ -265,21 +265,26 @@ export function makeShapeVolume({ size = 64, seed = 1 } = {}) {
   const w8 = worleyVolume(size, 8, seed + 23);
   const w16 = worleyVolume(size, 16, seed + 37);
 
+  // The Perlin half is band-limited to 256 m, so it is built at half resolution
+  // and interpolated up. At 128 cubed that is the difference between a boot of
+  // four seconds and one of under one.
+  const hs = size >> 1, lo = new Float32Array(hs * hs * hs);
+  for (let z = 0, i = 0; z < hs; z++) for (let y = 0; y < hs; y++) for (let x = 0; x < hs; x++, i++) {
+    lo[i] = perlinFbm3((x + 0.5) / hs * 4, (y + 0.5) / hs * 4, (z + 0.5) / hs * 4, 4, 3, seed + 101) * 0.5 + 0.5;
+  }
   const pw = new Float32Array(n);
-  const inv = 1 / size;
-
-  for (let z = 0; z < size; z++) {
+  for (let z = 0, i = 0; z < size; z++) {
+    const fz = (z + 0.5) * 0.5 - 0.5, iz = Math.floor(fz), tz = fz - iz;
+    const z0 = imod(iz, hs) * hs * hs, z1 = imod(iz + 1, hs) * hs * hs;
     for (let y = 0; y < size; y++) {
-      let i = (z * size + y) * size;
+      const fy = (y + 0.5) * 0.5 - 0.5, iy = Math.floor(fy), ty = fy - iy;
+      const y0 = imod(iy, hs) * hs, y1 = imod(iy + 1, hs) * hs;
       for (let x = 0; x < size; x++, i++) {
-        const u = (x + 0.5) * inv, v = (y + 0.5) * inv, t = (z + 0.5) * inv;
-        // Base period 4 matches the lowest Worley frequency, so the Perlin
-        // billows and the Worley cells are the same size and interlock instead
-        // of fighting each other.
-        // Three octaves, not four: at a 64 texel volume the fourth has a two
-        // texel wavelength, which is below what an 8-bit trilinear fetch can
-        // carry. It costs a quarter of the generation time and returns noise.
-        const p = perlinFbm3(u * 4, v * 4, t * 4, 4, 3, seed + 101) * 0.5 + 0.5;
+        const fx = (x + 0.5) * 0.5 - 0.5, ix = Math.floor(fx), tx = fx - ix;
+        const x0 = imod(ix, hs), x1 = imod(ix + 1, hs);
+        const p = mix(
+          mix(mix(lo[z0 + y0 + x0], lo[z0 + y0 + x1], tx), mix(lo[z0 + y1 + x0], lo[z0 + y1 + x1], tx), ty),
+          mix(mix(lo[z1 + y0 + x0], lo[z1 + y0 + x1], tx), mix(lo[z1 + y1 + x0], lo[z1 + y1 + x1], tx), ty), tz);
         const wf = w4[i] * 0.625 + w8[i] * 0.25 + w16[i] * 0.125;
         pw[i] = remap01(p, wf * 0.45 - 0.05, 1.0);
       }

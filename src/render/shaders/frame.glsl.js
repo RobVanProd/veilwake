@@ -204,9 +204,11 @@ void main() {
   col += soft * cover * pow(clamp(length(slope), 0.0, 1.0), 4.0) * 0.5;
 
   // Wear. Hairlines that only exist when something bright is behind them.
-  float hair = pow(vn(vec2(dot(g, vec2(0.93, 0.36)) * 420.0, dot(g, vec2(-0.36, 0.93)) * 3.0)), 14.0)
-             + pow(vn(vec2(dot(g, vec2(0.2, -0.98)) * 380.0, dot(g, vec2(0.98, 0.2)) * 2.0) + 9.0), 16.0);
-  col += (soft * 0.35 + uGlassLight * 0.02) * hair;
+  // Wiped in arcs, because that is how glass gets scratched.
+  float arc = length(g - vec2(0.35, -2.6)), arc2 = length(g - vec2(-1.9, 1.4));
+  float along = atan(g.y + 2.6, g.x - 0.35), along2 = atan(g.y - 1.4, g.x + 1.9);
+  float hair = pow(vn(vec2(arc * 300.0, along * 9.0)), 18.0) + pow(vn(vec2(arc2 * 260.0, along2 * 7.0) + 9.0), 20.0);
+  col += (soft * 0.10 + uGlassLight * 0.015) * hair;
   col += (soft * 0.10 + uGlassLight * 0.01) * fr;
   col = mix(col, soft * 1.6 + uGlassLight * 0.06, cr.x * 0.75);
   fragColor = vec4(col, 1.0);
