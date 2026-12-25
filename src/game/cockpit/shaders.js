@@ -223,7 +223,7 @@ void main() {
   vec3 T = normalize(vT.xyz - ng * dot(vT.xyz, ng)), Bt = cross(ng, T) * vT.w;
   vec3 alb = vAlb.rgb, emi = vec3(0.0); float rough = vAlb.a, metal = vPrm.x, coat = vPrm.z, aniso = 0.0, seed = vId.z;
   int kind = int(vPrm.y + 0.5); vec3 n = ng; vec2 bump = vec2(0.0);
-  float cav = 1.0, film = 1.0;            // cavity darkening, and how much grime may settle
+  float cav = 1.0, film = 1.0, sheen = 0.0; // cavity darkening, and how much grime may settle
   vec2 uv = vUv.xy + vec2(h11(seed + 1.0), h11(seed + 7.0)) * 0.7;
 
 #ifndef INST
@@ -248,6 +248,7 @@ void main() {
       float skin = smoothstep(0.40, 0.66, blot.a * 0.7 + big.a * 0.35 + (w.b - 0.5) * 0.10) * vWet;
       rough = mix(rough, 0.21, skin * 0.85); bump += (w.xy * 2.0 - 1.0) * 0.55 * skin; alb *= 1.0 - 0.18 * skin;
       float bead = d.a * vWet * smoothstep(0.25, 0.55, blot.a + 0.12); bump = mix(bump, (d.xy * 2.0 - 1.0) * 1.35, bead); rough = mix(rough, 0.10, bead);
+      sheen = vWet * (0.35 + 0.65 * max(skin, bead)) * (1.0 - primer);
     }
   } else if (kind == 1) {                 // bare metal, brushed along u
     vec4 s = det(uv * vec2(sc * 0.6, sc * 2.0), ${DETAIL.SCRATCH}.0);
@@ -345,9 +346,9 @@ void main() {
   } else if (id >= ${INST.GLOW} && id < ${INST.GLOW + EMITTERS}) {
     // A lens with a lamp behind it. How it looks is capped; what it throws is not.
     vec3 e = uEmit[id - ${INST.GLOW}]; float L = max(e.r, max(e.g, e.b)); bool red = id == ${INST.GLOW + EMIT.ALARM};
-    float hot = red ? 0.72 + 0.28 * cos(u.x * 40.0 * 6.2832) : 0.62 + 0.55 * smoothstep(0.0, 0.5, 1.0 - abs(u.y * 2.0 - 1.0));
+    float hot = red ? 0.72 + 0.28 * cos(u.x * 40.0 * 6.2832) : 0.55 + 1.7 * smoothstep(0.1, 0.9, 1.0 - abs(u.y * 2.0 - 1.0));
     alb = red ? vec3(0.075, 0.010, 0.008) : vec3(0.24, 0.19, 0.13); coat = 1.0; rough = 0.28;
-    emi = e / max(L, 1e-3) * (red ? 5.0 : 2.3) * (1.0 - exp(-L / (red ? 160.0 : 40.0))) * hot; emi += dot(emi, vec3(0.3, 0.5, 0.2)) * vec3(0.05, 0.035, 0.02) * hot;
+    emi = e / max(L, 1e-3) * (red ? 5.0 : 1.55) * (1.0 - exp(-L / (red ? 160.0 : 40.0))) * hot;
   } else {
     vec4 a = texture(uAtlas, u); vec4 s = det(vP.xy * 5.0 + vP.z, ${DETAIL.SCRATCH}.0), b = det(vP.yx * 2.7 + vP.z, ${DETAIL.HAMMER}.0); float worn = smoothstep(0.86, 0.58, b.a * 0.6 + det(vP.xy * 7.0, ${DETAIL.CHIP}.0).b * 0.5);
     vec3 base = vec3(0.022, 0.022, 0.023), ink = vec3(0.56, 0.54, 0.47); rough = 0.46; float cover = a.r * mix(0.35, 1.0, worn);
@@ -386,6 +387,13 @@ void main() {
   if (coat > 0.01) {
     float nc = clamp(dot(ng, V), 0.02, 1.0), F = (0.04 + 0.96 * pow(1.0 - nc, 5.0)) * coat; vec3 Rc = reflect(-V, normalize(mix(ng, n, 0.25)));
     col = col * (1.0 - F) + mix(room, env_radiance(Rc, 0.12) * uSpecGain + skylight(Rc), portals(vP, Rc, 0.03) * open) * F * so;
+  }
+
+  // Water on the paint, over everything: it takes the window at a shallow angle
+  // and breaks it up on whatever is under it. This is what says wet.
+  if (sheen > 0.01) {
+    float F = 0.035 + 0.965 * pow(1.0 - nv, 4.0); vec3 Rw = reflect(-V, n);
+    col += (env_radiance(Rw, 0.22) * uSpecGain + skylight(Rw)) * portals(vP, Rw, 0.10) * open * F * so * sheen * 1.6;
   }
 
   for (int i = 0; i < ${NLUM}; i++) {

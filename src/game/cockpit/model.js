@@ -185,7 +185,7 @@ export function buildModel() {
     // ------------------------------------------------------------------------
     const h = (x, y, d) => P(mir(s, x), y, d);
     K.tube(curve([h(116, 354, 1.030), h(103, 337, 0.990), h(88, 334, 0.958), h(82, 356, 0.945), h(82, 400, 0.942), h(82, 486, 0.942), h(82, 530, 0.945), h(88, 552, 0.958), h(103, 549, 0.990), h(116, 532, 1.030)], 6), 0.0136, 20, m('orange', { ends: true, texel: 0.006, up: [0, 0, 1] }));
-    for (const y of [398, 484]) { const f = frame(h(56, y, 0.990), [0, 0, 1]); K.box(shift(f, 0, 0, -0.034), 0.0105, 0.0090, 0.040, 0.003, m('black', { ...tiny, wear: 1.2 })); screw(shift(f, 0, 0, 0.006), 0.0036); }
+    for (const y of [398, 484]) { const f = frame(h(56, y, 0.990), [0, 0, 1]); K.box(shift(f, 0, 0, -0.034), 0.0105, 0.0090, 0.040, 0.003, m('rubber', tiny)); screw(shift(f, 0, 0, 0.006), 0.0036); }
     {
       const a = h(102, 507, 0.990), b = h(102, 382, 0.990), L = b[1] - a[1], f = alongY({ o: a, x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] });
       const pr = [[0.0078, 0], [0.0112, 0.0015, 0.001]]; const n = 9;
@@ -254,7 +254,7 @@ export function buildModel() {
     }
     const lo = wall(s < 0 ? EDGE.LOW_P : EDGE.LOW_S).f;
     // The strips run aft, so they point at the middle of the picture.
-    for (const [x, y, hl] of [[10, 883, 0.036], [-8, 712, 0.030]]) { const c = onPix(lo, mir(s, x), y, 0.0052); inset({ o: c.o, x: c.y, y: mul(c.x, -1), z: c.z }, hl, 0.0052, g, 1); }
+    for (const [x, y, hl] of [[20, 882, 0.036], [0, 712, 0.030]]) { const c = onPix(lo, mir(s, x), y, 0.0052); inset({ o: c.o, x: c.y, y: mul(c.x, -1), z: c.z }, hl, 0.0052, g, 1); }
     const hi = wall(s < 0 ? EDGE.HIGH_P : EDGE.HIGH_S);
     for (const [k, r] of [[0.70, 0.0062], [0.76, 0.0045]]) run([1.0, 0.8, 0.62, 0.40, 0.05, -0.3, TAIL_D].map((d, i) => at(hi.f, hi.w * (s < 0 ? 1 - k : k) + (i % 2) * 0.004, d, (d > 0.5 ? 0.026 : 0.026) + r)), r, 'cable', hi.f.z, 0.20);
   }
@@ -285,7 +285,7 @@ export function buildModel() {
     // Hood: a folded plate on two cheeks, with the strip under its front lip.
     const w = hx + 0.003, hf = { o: at(f, 0, hy, 0), x: f.z, y: f.y, z: mul(f.x, -1) };
     const pr = fillet([[-0.058, 0.0105], [0.0255, 0.0105], [0.0275, 0.0075, 0.0008], [0.0405, 0.0085, 0.0018], [0.0465, 0.0285, 0.0028], [0.0300, 0.0325, 0.0030], [-0.058, 0.0290, 0.0030]], { closed: true, seg: 3, guard: 0.004 });
-    K.extrude(hf, pr, -w, w, m('black', { texel: 0.007, wear: 1.2 }));
+    K.extrude(hf, pr, -w, w, m('black', { texel: 0.007, wear: 0.95 }));
     K.fan(hf, pr.slice(0, -1), w, m('black', { texel: 0.008 })); K.fan(hf, pr.slice(0, -1), -w, m('black', { texel: 0.008, back: true }));
     for (const a of [-1, 1]) K.box({ o: at(f, a * (w - 0.006), hy - 0.004, -0.024), x: f.x, y: mul(f.z, -1), z: f.y }, 0.0035, 0.030, 0.016, 0.0012, m('black', tiny));
     for (const a of [-0.72, 0.72]) screw({ o: at(hf, 0.0440, 0.0190, a * w), x: hf.z, y: hf.y, z: norm(add(hf.x, mul(hf.y, -0.28))) }, 0.0028);
@@ -321,22 +321,22 @@ export function buildModel() {
       K.tube([mad(L, T, -0.004), mad(L, T, 0.045), top0], (u) => lerp(0.0098, 0.0125, u), 16, m('black', { wear: 1 }));
       K.lathe(shift(g, 0, 0, len(sub(top0, L)) - 0.010), [[0.0145, 0], [0.0165, 0.001, 0.001], [0.0165, 0.010, 0.002], [0.010, 0.013]], 20, m('gunmetal', { cw: 12, ch: 5 }));
       const x = alongX({ o: add(grip, [-hl, 0, 0]), x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] });
-      K.lathe(x, [[0, 0], [r - 0.006, 0.0], [r, 0.0045, 0.0045], [r, hl * 1.60], [r - 0.0007, hl * 1.605], [r - 0.0007, hl * 1.625], [r, hl * 1.63], [r, 2 * hl - 0.0045, 0.0045], [0, 2 * hl]].reverse().map(([a, c, q]) => [a, c, q]), 32, m('bakelite', { texel: 0.005, fseg: 4, raw: false, flip: true }));
+      K.lathe(x, [[0, 0], [r - 0.006, 0.0], [r, 0.0045, 0.0045], [r, hl * 1.60], [r - 0.0007, hl * 1.605], [r - 0.0007, hl * 1.625], [r, hl * 1.63], [r, 2 * hl - 0.0045, 0.0045], [0, 2 * hl]], 32, m('bakelite', { texel: 0.005, fseg: 4 }));
       const e = shift(x, 0, 0, 2 * hl); K.lathe(e, [[0.0105, -0.0008], [0.0100, 0.0012, 0.0005], [0, 0.0010]], 16, m('gunmetal', { cw: 5, ch: 3 }));
     });
   }
 
   // Three switches down the starboard leg: lamps, sounding, overrun.
   {
-    const foot = UP(P(1526, 881, 0.70)); K.slab(foot, cutRect(0.040, 0.036, 0.007), 0.060, 0.0035, m('steelbox', { texel: 0.006 }));
-    { const e = { o: at(foot, -0.016, -0.036, -0.021), x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }; inset(e, 0.012, 0.0042, EMIT.LAMPS_S, 1); }
-    for (const x of [-1, 1]) screw(shift(foot, x * 0.030, -0.024, 0), 0.0026);
+    const foot = UP(P(1521, 887, 0.70)); K.slab(foot, cutRect(0.028, 0.027, 0.005), 0.050, 0.0030, m('steelbox', { texel: 0.006 }));
+    { const e = { o: at(foot, -0.010, -0.027, -0.017), x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }; inset(e, 0.0085, 0.0032, EMIT.LAMPS_S, 1); }
+    for (const x of [-1, 1]) screw(shift(foot, x * 0.021, -0.018, 0), 0.0024);
     PIVOT.toggles.forEach((q, i) => {
-      const c = { ...TOGGLES, o: q.o }, r = 0.0265, up = norm([0.30, 0.90, 0.30]);
+      const c = { ...TOGGLES, o: q.o }, r = 0.0265, up = norm([0.42, 0.74, 0.52]);
       K.lathe(shift(c, 0, 0, -0.075), [[0.0165, 0], [0.0165, 0.066, 0.001]], 18, m('black', { cw: 10, ch: 8 }));
       K.lathe(shift(c, 0, 0, -0.012), [[r * 0.8, 0], [r, 0.0010, 0.0010], [r, 0.0105, 0.0028], [r * 0.50, 0.0125, 0.0015], [r * 0.42, 0.0095]], 32, m('orange', { texel: 0.0045, fseg: 3, wear: 0.55 }));
       K.lathe(shift(c, 0, 0, -0.0025), [[0.0105, 0], [0.0105, 0.0050, 0.0010], [0.0050, 0.0054]], 6, m('steel', { flat: true, fseg: 1 }));
-      K.using({ part: PART.TOGGLE_LAMPS + i }, () => K.tube([q.o, mad(q.o, up, 0.032), mad(q.o, up, 0.056)], (u) => 0.0056 + 0.0028 * u, 16, m('chrome', { ends: true, texel: 0.004 })));
+      K.using({ part: PART.TOGGLE_LAMPS + i }, () => K.tube([q.o, mad(q.o, up, 0.026), mad(q.o, up, 0.046)], (u) => 0.0062 + 0.0030 * u, 16, m('chrome', { ends: true, texel: 0.004 })));
     });
   }
 

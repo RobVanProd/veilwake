@@ -72,11 +72,11 @@ export const COCKPIT_DEFAULTS = {
   /** What comes in by the roof and side lights when there is nothing out there
    *  to speak of: radiance, and the way it leans (up, aft). She is never flown
    *  in the pitch dark, and a cabin that is a black cut-out is not frightening. */
-  fill: [0.150, 0.185, 0.260], fillUp: 0.75, fillAft: 0.65,
+  fill: [0.150, 0.185, 0.260], fillUp: 0.10, fillAft: 0.75,
   /** Radiance at full power: the glow of a page of text, the rear picture, one
    *  hood strip, the small lamps, the alarm. The warm ones are the second key
    *  light of the whole picture and do not change with the weather. */
-  text: [0.030, 0.105, 0.084], picture: 0.9, hood: [66, 32, 9.0], lamps: [92, 45, 12.6], alarm: [230, 8.0, 3.2],
+  text: [0.030, 0.105, 0.084], picture: 0.9, hood: [84, 40, 11], lamps: [150, 72, 19], alarm: [230, 8.0, 3.2],
   /** The level on the worst single channel past which the ship is easily heard. */
   alertFrom: 0.55,
   /** The rear picture: the contact must be this far round and this strong to
