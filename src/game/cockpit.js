@@ -69,7 +69,7 @@ export const COCKPIT_DEFAULTS = {
    *  render the cabin black; an eye would not. This is the difference. */
   skyGain: 3.2,
   /** Radiance of each emitter group at full power: port, star, monitor, alarm, map, floods. */
-  port: [0.10, 0.17, 0.09], star: [0.42, 0.20, 0.055], monitor: 1.15, alarm: [620, 22, 7], map: [120, 68, 29], flood: [64, 34, 13.5],
+  port: [0.10, 0.17, 0.09], star: [0.42, 0.20, 0.055], monitor: 1.9, alarm: [1500, 46, 14], map: [120, 68, 29], flood: [64, 34, 13.5],
   /** Where the loudness lamp starts, on the worst single channel. */
   alertFrom: 0.55,
   /** How often the medium is sampled, in fixed steps. */

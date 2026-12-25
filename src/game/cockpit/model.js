@@ -318,13 +318,14 @@ export function buildModel() {
     }
     // Deck from the coaming forward to the foot of the windscreen: matt, dark, out of sight.
     K.grid(fr.length, 5, (i, j) => { const f = fr[i], a = at(f, -0.072, -0.0065), b = E(f.o[0] * 1.22, -0.70, FRONT.d0 + FRONT.rake * 0.70); return { p: mix(a, b, j / 4), n: [0, 1, 0.1], w: 0 }; }, m('void', { texel: 0.03 }));
-    // Panel floods: three hooded lamps tucked under the lip on each wing.
-    for (const s of [-1, 1]) for (const a of [0.115, 0.262, 0.400]) {
+    // Panel floods: hooded lamps tucked under the lip, one to a dial. The one over
+    // the signature display has been turned down by somebody who had to read it.
+    for (const [s, a, w] of [[-1, 0.150, 0.8], [-1, 0.267, 1], [-1, 0.374, 1], [1, 0.168, 0.16], [1, 0.329, 1.25], [1, 0.418, 0.7]]) {
       const f = shift(wings[s], s * a, -0.0035, 0);
       K.box(f, 0.034, 0.0045, 0.0235, 0.0022, m('housing', { texel: 0.005 }));
       // Lens on the underside, turned in toward the panel.
       const lens = tip(shift(wings[s], s * a, -0.0092, 0.0145), 'x', 1.92);
-      K.plate(lens, 0.030, 0.0062, 0, { layer: 'inst', inst: INST.FLOOD, mat: MAT.lens, uvs: true, emit: EMIT.FLOOD, cw: 3, ch: 2 });
+      K.plate(lens, 0.030, 0.0062, 0, { layer: 'inst', inst: INST.FLOOD, mat: MAT.lens, uvs: true, emit: EMIT.FLOOD, emitW: w, cw: 3, ch: 2 });
     }
     // Under the dash there is a dark shin panel and nothing worth seeing.
     K.quad(E(-1.1, FLOOR_Y, 1.0), E(1.1, FLOOR_Y, 1.0), E(1.05, -0.62, 0.86), E(-1.05, -0.62, 0.86), m('void', { texel: 0.05 }));

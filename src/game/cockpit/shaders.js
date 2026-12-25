@@ -316,7 +316,7 @@ void main() {
     float ln = u.y * 96.0; c *= 1.0 - 0.38 * (0.5 + 0.5 * cos(ln * 6.2832)) * smoothstep(1.0, 0.35, fwidth(ln));
     c += 0.030 * vnoise(u * vec2(300.0, 200.0) + uTime * 40.0);
     vec2 v2 = u * 2.0 - 1.0; float vg = 1.0 - 0.30 * dot(v2 * v2, v2 * v2);
-    emi = (AMBER * c * 0.44 + vec3(1.0, 0.75, 0.35) * c * c * 0.10 + AMBER * 0.010) * vg * juice; alb = vec3(0.045, 0.038, 0.028); rough = 0.35;
+    emi = (AMBER * c * 0.44 + vec3(1.0, 0.75, 0.35) * c * c * 0.10 + AMBER * 0.010) * vg * juice; alb = vec3(0.020, 0.016, 0.012); rough = 0.35;
   } else if (id == ${INST.BEARING}) {
     // The hydrophone recorder: bearing around, time inward. Newest at the rim. A
     // contact is a thickening in the hiss, seconds old, a hand wide, and wrong.
@@ -410,7 +410,7 @@ void main() {
   for (int i = 2; i < ${EMITTERS}; i++) {
     vec3 e = uEmit[i]; if (i == 2) e *= crtPhosphor(vCrt); if (max(e.r, max(e.g, e.b)) < 0.003 || i == 5) continue;
     vec3 l = uEmitP[i] - vP; float d2 = dot(l, l); l *= inversesqrt(d2); float a = clamp(rough * rough + 0.03 / sqrt(d2), 0.03, 1.0);
-    float k = ggx(n, V, l, a) * (i == 2 ? 0.0140 : i == 3 ? 0.0036 : 0.0006) / d2; col += e * f0 * k * smoothstep(0.0, 0.25, dot(ng, l)) * so;
+    float k = ggx(n, V, l, a) * (i == 2 ? 0.0140 : i == 3 ? 0.0024 : 0.0006) / d2; col += e * f0 * k * smoothstep(0.0, 0.25, dot(ng, l)) * so;
   }
   fragColor = vec4(max(col + emi, vec3(0.0)), 1.0);
 }
@@ -450,10 +450,10 @@ void main() {
     float film = texture(uDetail, vec3(vP.xy * 1.3 + vP.z, 0.0)).a; vec3 e;
     { // the red lamp's own ghost, small and soft
       vec3 q = uEmitP[3] - vP; float t = dot(q, R), d = length(q - R * t), r = 0.030;
-      if (t > 0.0) c += uEmit[3] * 0.010 * F * (smoothstep(r, r * 0.3, d) + 0.10 * exp(-d * d / (r * r * 9.0)));
+      if (t > 0.0) c += uEmit[3] * 0.0035 * F * (smoothstep(r, r * 0.3, d) + 0.10 * exp(-d * d / (r * r * 9.0)));
     }
     // A red room is a red window.
-    c += uEmit[3] * 0.00016 * (0.80 + 0.4 * film) * (0.6 + 4.0 * F);
+    c += uEmit[3] * 0.000030 * (0.92 + 0.16 * film) * (0.5 + 5.0 * F);
   }
   fragColor = vec4(c, a);
 }
