@@ -561,7 +561,7 @@ const TRIM = { y: 760, slack: 60, over: 200, accel: 2.6 };
 // back there, tightening as it gets loud. Bolted straight aft it had the animal
 // in frame in two looks out of three, and in the seconds before a ram it was a
 // smudge at the edge. It is no quicker than a motor, so it can be outrun.
-const TAIL = { yaw: 0, pitch: 0, fov: 66, wide: 66, tight: 34, slew: 1.9, yawMax: 1.30, pitchMax: 0.70 };
+const TAIL = { yaw: 0, pitch: 0, fov: 66, wide: 66, tight: 20, slew: 1.9, yawMax: 1.30, pitchMax: 0.70 };
 const TAIL_E = new THREE.Euler(0, 0, 0, 'YXZ'), TAIL_Q = new THREE.Quaternion();
 function trainTail(cam, dt) {
   const k = encounter.contact, T = TAIL, step = T.slew * dt;

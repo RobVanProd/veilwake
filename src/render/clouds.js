@@ -626,6 +626,7 @@ export class CloudSystem {
     };
 
     this.compositeUniforms = {
+      uHeat: { value: 0 },
       uScene: { value: null },
       uCloud: { value: null },
       uDepth: { value: null },

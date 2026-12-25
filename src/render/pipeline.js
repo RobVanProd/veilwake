@@ -85,7 +85,7 @@ export class FramePipeline {
     this.film = { bloom: 0.055, vignette: 0.62, aberration: 0.0016, grain: 0.012 };
     this.adapt = 0.28;
     /** Rear monitor: off until something asks to look behind. */
-    this.scope = { on: false, width: 256, height: 160, hz: 24, camera: new THREE.PerspectiveCamera(70, 1.6, 0.5, 24000), _tick: -1 };
+    this.scope = { on: false, width: 256, height: 160, hz: 24, heat: 0.7, camera: new THREE.PerspectiveCamera(70, 1.6, 0.5, 24000), _tick: -1 };
     this.samples = 4;
 
     this.shipQ = new THREE.Quaternion();
@@ -242,7 +242,9 @@ export class FramePipeline {
         s._tick = tick;
         this.rear.size(s.width, s.height, 1);
         c._writeCameraUniforms(s.camera, renderer);
+        c.compositeUniforms.uHeat.value = s.heat;
         this._world(renderer, scene, s.camera, this.rear, { interior: false, march });
+        c.compositeUniforms.uHeat.value = 0;
         c._writeCameraUniforms(camera, renderer);
       }
     }

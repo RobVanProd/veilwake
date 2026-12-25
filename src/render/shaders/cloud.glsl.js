@@ -1122,6 +1122,7 @@ uniform vec3  uSkyHorizon;
 uniform vec3  uSkyGround;
 uniform vec3  uHazeColor;
 uniform float uAerialK;
+uniform float uHeat;         // the tail camera's: how bright a warm body is through vapour
 
 float vw_linearDist(ivec2 px, float cosA) {
   float dz = texelFetch(uDepth, px, 0).x;
@@ -1187,6 +1188,12 @@ void main() {
   }
 
   vec3 col = bg * cloud.a + cloud.rgb;
+  // Long-wave infrared: vapour dims it and does not stop it. What is alive back
+  // there is a pale shape in the murk before it is anything else.
+  if (uHeat > 0.0 && myDist < 9.0e5) {
+    float lum = dot(texture(uScene, vUv).rgb, vec3(0.2126, 0.7152, 0.0722));
+    col += uHeat * (0.45 + min(lum * 5.0, 1.0)) * mix(cloud.a, 1.0, 0.45) * exp(-myDist / 900.0);
+  }
   fragColor = vec4(col, 1.0);
 }
 `;
