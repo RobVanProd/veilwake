@@ -45,6 +45,7 @@ import { makeShapeVolume, makeDetailVolume, makeWeatherMap, makeBlueNoiseTile, s
 import { FULLSCREEN_VERT, MARCH_FRAG, COMPOSITE_FRAG, PROBE_FRAG } from './shaders/cloud.glsl.js';
 import { CarveVolume, CARVE } from './carve.js';
 import { LightRegistry, MAX_MARCH_LIGHTS, lightningCell } from './lights.js';
+import { FramePipeline } from './pipeline.js';
 import { Luminaries, MEDIUM_ALBEDO } from './sky.js';
 import { clamp01, lerp, smoothstep } from '../core/math.js';
 import { seedFrom } from '../core/rng.js';
@@ -607,9 +608,6 @@ export class CloudSystem {
       uSkyGround: { value: c3(P.skyGround) },
       uHazeColor: this.marchUniforms.uHazeColor,
       uAerialK: this.marchUniforms.uAerialK,
-      uBlueNoise: { value: this.blueTex },
-      uExposure: { value: 1 },
-      uDitherPhase: { value: 0 },
     };
 
     this.compositeMat = new THREE.ShaderMaterial({
@@ -628,6 +626,8 @@ export class CloudSystem {
     this._quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
     this.setQuality(quality);
+    /** Everything after the march. See pipeline.js. */
+    this.pipeline = new FramePipeline(this);
   }
 
   /** Rebuilds the march program. Costs a shader compile, so it is not something
@@ -662,7 +662,6 @@ export class CloudSystem {
     this.marchUniforms.uDetailFade.value.set(q.detailFade[0], q.detailFade[1]);
     this.marchUniforms.uShaftStep.value.set(q.shaftReach[0], q.shaftReach[1], q.shaftStride[0], q.shaftStride[1]);
     this._writeShaftUniforms();
-    this._targetsDirty = true;
     return this;
   }
 
@@ -677,61 +676,6 @@ export class CloudSystem {
     this.marchUniforms.uShaftSigma.value = s.sigma;
     this.marchUniforms.uShaftFloor.value = s.floor;
     this.marchUniforms.uShaftDensGain.value = s.densGain;
-  }
-
-  _ensureTargets(renderer) {
-    const size = renderer.getDrawingBufferSize(this._v2);
-    const w = Math.max(1, size.x | 0);
-    const h = Math.max(1, size.y | 0);
-    const hw = Math.max(1, Math.round(w * this.preset.scale));
-    const hh = Math.max(1, Math.round(h * this.preset.scale));
-
-    if (this.sceneRT && this.sceneRT.width === w && this.sceneRT.height === h &&
-        this.cloudRT && this.cloudRT.width === hw && this.cloudRT.height === hh && !this._targetsDirty) {
-      return;
-    }
-    this._targetsDirty = false;
-
-    if (!this.sceneRT || this.sceneRT.width !== w || this.sceneRT.height !== h) {
-      if (this.sceneRT) { this.sceneRT.depthTexture.dispose(); this.sceneRT.dispose(); }
-      const depth = new THREE.DepthTexture(w, h);
-      depth.type = THREE.UnsignedIntType;
-      depth.format = THREE.DepthFormat;
-      depth.minFilter = THREE.NearestFilter;
-      depth.magFilter = THREE.NearestFilter;
-      // Half float, not byte. The scene is composited against clouds in linear
-      // HDR and then tone mapped once at the end; an 8-bit intermediate would
-      // clip the ship's lights before the cloud in front of them was applied.
-      this.sceneRT = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
-        format: THREE.RGBAFormat,
-        colorSpace: THREE.LinearSRGBColorSpace,
-        depthBuffer: true,
-        stencilBuffer: false,
-        depthTexture: depth,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      });
-    }
-
-    if (!this.cloudRT || this.cloudRT.width !== hw || this.cloudRT.height !== hh) {
-      if (this.cloudRT) this.cloudRT.dispose();
-      this.cloudRT = new THREE.WebGLRenderTarget(hw, hh, {
-        type: THREE.HalfFloatType,
-        format: THREE.RGBAFormat,
-        colorSpace: THREE.LinearSRGBColorSpace,
-        depthBuffer: false,
-        stencilBuffer: false,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      });
-    }
-
-    this.marchUniforms.uDepthStride.value.set(w / hw, h / hh);
-    this.marchUniforms.uDepth.value = this.sceneRT.depthTexture;
-    this.compositeUniforms.uDepth.value = this.sceneRT.depthTexture;
-    this.compositeUniforms.uScene.value = this.sceneRT.texture;
-    this.compositeUniforms.uCloud.value = this.cloudRT.texture;
   }
 
   // -------------------------------------------------------------------------
@@ -909,45 +853,7 @@ export class CloudSystem {
    */
   renderFrame(renderer, scene, camera) {
     if (!this.enabled) { renderer.render(scene, camera); return; }
-
-    this._ensureTargets(renderer);
-    const prevTarget = renderer.getRenderTarget();
-    const prevAutoReset = renderer.info.autoReset;
-    renderer.info.autoReset = false;
-    renderer.info.reset();
-
-    // The scene goes to a linear HDR buffer with no tone mapping — three only
-    // applies tone mapping and the output transfer when drawing to the canvas,
-    // which is exactly what is wanted here, because the blend with the clouds
-    // has to happen in linear light and be tone mapped once, afterwards.
-    renderer.setRenderTarget(this.sceneRT);
-    renderer.render(scene, camera);
-
-    this._writeCameraUniforms(camera, renderer);
-
-    renderer.setRenderTarget(this.cloudRT);
-    if (this.volumetric) {
-      // Optional GPU timer around the march alone. Present in the hot path
-      // because the only honest way to report what the volumetric costs is to
-      // measure the volumetric, and a separate instrumented copy of this
-      // function would drift from the one that actually runs.
-      const q = this._beginGpuQuery(renderer, 'march');
-      this._quad.material = this.marchMat;
-      renderer.render(this._quadScene, this._quadCam);
-      this._endGpuQuery(renderer, q);
-    } else {
-      // Fully transparent cloud buffer: the composite still runs, so the delta
-      // against a normal frame is the march and nothing else.
-      renderer.setClearColor(0x000000, 1);
-      renderer.clear(true, false, false);
-    }
-
-    renderer.setRenderTarget(prevTarget);
-    this.compositeUniforms.uExposure.value = renderer.toneMappingExposure * this.exposure;
-    this._quad.material = this.compositeMat;
-    renderer.render(this._quadScene, this._quadCam);
-
-    renderer.info.autoReset = prevAutoReset;
+    this.pipeline.render(renderer, scene, camera, { march: this.volumetric });
   }
 
   /**
@@ -1000,7 +906,6 @@ export class CloudSystem {
     // same bytes or the evidence is worthless.
     const frameIndex = Math.floor(this.time * 60);
     u.uJitter.value = (frameIndex * 0.6180339887) % 1;
-    this.compositeUniforms.uDitherPhase.value = (frameIndex * 0.7548776662) % 1;
 
     this._writeShaftUniforms();
     // Chosen here rather than in update(), because which lights are worth
@@ -1530,8 +1435,7 @@ export class CloudSystem {
     this.detailTex.dispose();
     this.weatherTex.dispose();
     this.blueTex.dispose();
-    if (this.sceneRT) { this.sceneRT.depthTexture.dispose(); this.sceneRT.dispose(); }
-    if (this.cloudRT) this.cloudRT.dispose();
+    this.pipeline.dispose();
     this.marchMat.dispose();
     this.compositeMat.dispose();
     this._quadGeo.dispose();

@@ -1,0 +1,299 @@
+// Everything between the volumetric march and the glass of the monitor.
+//
+//   ENV_GLSL       read the light probe: radiance and irradiance around the ship
+//   PROBE_SH_FRAG  project the probe onto nine spherical harmonics
+//   CANOPY_FRAG    the world as seen through wet, scratched, cracked glass
+//   DOWN_FRAG / UP_FRAG   the bloom pyramid
+//   FINISH_FRAG    exposure, bloom, lens, tone map, grain
+
+/**
+ * The light probe, as a chunk any material can paste in.
+ *
+ * `uEnvMap` is an octahedral picture of everything around the ship — cloud, sky,
+ * lightning, a Lantern glowing inside a bank — marched by the same shader that
+ * draws the view, once per frame, at 64 x 64. `uEnvSH` is that picture reduced
+ * to nine coefficients. Both are in SHIP space: the interior is welded to the
+ * ship, and baked transfer dotted with a ship-space environment needs no
+ * rotation. Anything working in world space rotates its direction with
+ * uEnvFromWorld first.
+ */
+export const ENV_GLSL = /* glsl */`
+uniform sampler2D uEnvMap;
+uniform sampler2D uEnvSH;
+uniform mat3 uEnvFromWorld;
+
+vec2 env_oct(vec3 d) {
+  d /= abs(d.x) + abs(d.y) + abs(d.z);
+  vec2 e = d.y >= 0.0 ? d.xz : (1.0 - abs(d.zx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.z >= 0.0 ? 1.0 : -1.0);
+  return e * 0.5 + 0.5;
+}
+/** Radiance from ship-space direction d. rough 0 is the sharp probe, 1 a wide blur. */
+vec3 env_radiance(vec3 d, float rough) {
+  return textureLod(uEnvMap, env_oct(normalize(d)), clamp(rough, 0.0, 1.0) * 5.0).rgb;
+}
+/** Raw radiance coefficient i, order: 1, y, z, x, xy, yz, 3zz-1, xz, xx-yy. */
+vec3 env_sh(int i) { return texelFetch(uEnvSH, ivec2(i, 0), 0).rgb; }
+/** The nine basis functions, in the same order. */
+void env_basis(vec3 n, out float Y[9]) {
+  Y[0] = 0.282095;
+  Y[1] = 0.488603 * n.y; Y[2] = 0.488603 * n.z; Y[3] = 0.488603 * n.x;
+  Y[4] = 1.092548 * n.x * n.y; Y[5] = 1.092548 * n.y * n.z;
+  Y[6] = 0.315392 * (3.0 * n.z * n.z - 1.0);
+  Y[7] = 1.092548 * n.x * n.z; Y[8] = 0.546274 * (n.x * n.x - n.y * n.y);
+}
+/** Cosine-convolved irradiance over pi for an unoccluded ship-space normal: multiply by albedo. */
+vec3 env_irradiance(vec3 n) {
+  float Y[9]; env_basis(n, Y);
+  vec3 e = env_sh(0) * Y[0];
+  e += (env_sh(1) * Y[1] + env_sh(2) * Y[2] + env_sh(3) * Y[3]) * 0.6666667;
+  e += (env_sh(4) * Y[4] + env_sh(5) * Y[5] + env_sh(6) * Y[6] + env_sh(7) * Y[7] + env_sh(8) * Y[8]) * 0.25;
+  return max(e, vec3(0.0));
+}
+`;
+
+export const OCT_DECODE = /* glsl */`
+vec3 vw_octDecode(vec2 uv) {
+  vec2 e = uv * 2.0 - 1.0;
+  vec3 d = vec3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+  if (d.y < 0.0) d.xz = (1.0 - abs(d.zx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.z >= 0.0 ? 1.0 : -1.0);
+  return normalize(d);
+}
+`;
+
+export const PROBE_SH_FRAG = /* glsl */`
+in vec2 vUv;
+layout(location = 0) out vec4 fragColor;
+uniform sampler2D uProbeMap;
+${OCT_DECODE}
+void main() {
+  int k = int(gl_FragCoord.x);
+  vec3 sum = vec3(0.0); float w = 0.0;
+  // 32 x 32 is one mip down from the probe: four rays averaged per sample.
+  for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) {
+    vec2 uv = (vec2(i, j) + 0.5) / 32.0;
+    vec3 n = vw_octDecode(uv);
+    // Solid angle of an octahedral texel, up to a constant the weight removes.
+    vec3 a = abs(n); float l1 = a.x + a.y + a.z; float dw = l1 * l1 * l1;
+    float Y;
+    if (k == 0) Y = 0.282095;
+    else if (k == 1) Y = 0.488603 * n.y;
+    else if (k == 2) Y = 0.488603 * n.z;
+    else if (k == 3) Y = 0.488603 * n.x;
+    else if (k == 4) Y = 1.092548 * n.x * n.y;
+    else if (k == 5) Y = 1.092548 * n.y * n.z;
+    else if (k == 6) Y = 0.315392 * (3.0 * n.z * n.z - 1.0);
+    else if (k == 7) Y = 1.092548 * n.x * n.z;
+    else Y = 0.546274 * (n.x * n.x - n.y * n.y);
+    sum += min(textureLod(uProbeMap, uv, 1.0).rgb, vec3(24.0)) * (Y * dw);
+    w += dw;
+  }
+  fragColor = vec4(sum * (12.566371 / w), 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// The canopy
+// ---------------------------------------------------------------------------
+
+export const CANOPY_FRAG = /* glsl */`
+in vec2 vUv;
+layout(location = 0) out vec4 fragColor;
+uniform sampler2D uWorld;      // linear HDR, no interior
+uniform sampler2D uSoft;       // the same, an eighth size and blurred
+uniform sampler2D uMask;       // depth: 0..1, interior already in it
+uniform vec3 uCamFwd, uCamRight, uCamUp;
+uniform vec2 uTanHalf;
+uniform mat3 uShipFromWorld;
+uniform vec3 uEyeShip;         // eye in ship space
+uniform vec4 uGlass;           // wetness, frost, airspeed 0..1, time
+uniform vec4 uCrack[4];        // xy on the glass, z size, w seed; z 0 is no crack
+uniform vec3 uGlassLight;      // what scratches and dust catch
+uniform float uAspect;
+
+float h11(float p) { p = fract(p * 0.1031); p *= p + 33.33; return fract(p * (p + p)); }
+vec2 h22(vec2 p) { vec3 a = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973)); a += dot(a, a.yzx + 33.33); return fract((a.xx + a.yz) * a.zy); }
+float h21(vec2 p) { vec3 a = fract(vec3(p.xyx) * .1031); a += dot(a, a.yzx + 33.33); return fract((a.x + a.y) * a.z); }
+float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+
+// Water standing on the glass. Each cell may hold one bead; which cells do, and
+// how big, drifts slowly, and the airflow drags the whole sheet outward from the
+// nose, so beads crawl away from the middle of the view and faster at speed.
+// Returns surface slope in xy and coverage in z.
+vec3 beads(vec2 g, float scale, float wet, float t, float seed) {
+  float r = length(g) + 1e-4;
+  vec2 dir = g / r;
+  float ang = atan(g.y, g.x);
+  // Polar cells, stretched along the flow.
+  float lanes = floor(6.2831853 * scale * 0.5);
+  float lane = floor((ang / 6.2831853 + 0.5) * lanes);
+  float speed = (0.03 + 0.55 * uGlass.z * uGlass.z) * (0.4 + h11(lane + seed) * 0.9);
+  float along = log(r + 0.12) * scale * 0.9 - t * speed * (h11(lane * 3.1 + seed) > 0.55 ? 1.0 : 0.06);
+  vec2 c = vec2(fract((ang / 6.2831853 + 0.5) * lanes) - 0.5, fract(along) - 0.5);
+  vec2 id = vec2(lane, floor(along)) + seed * 17.0;
+  vec2 rnd = h22(id);
+  float live = smoothstep(1.0 - wet * 0.75, 1.02 - wet * 0.55, rnd.x);
+  vec2 o = c - (rnd - 0.5) * vec2(0.45, 0.5);
+  o.y *= mix(1.0, 0.55, uGlass.z);
+  float rad = (0.10 + 0.24 * rnd.y) * live;
+  float d = length(o) / max(rad, 1e-3);
+  if (live <= 0.0 || d > 1.0) return vec3(0.0);
+  vec2 tang = vec2(-dir.y, dir.x);
+  vec2 slope = (tang * o.x + dir * o.y) / max(rad, 1e-3) * d;
+  return vec3(slope, smoothstep(1.0, 0.72, d));
+}
+
+// Radial fractures with a couple of rings, bent by noise so they do not read as
+// a drawing of a spider's web. x is how much this point is on a crack, yz slope.
+vec3 crack(vec2 g, vec4 c) {
+  if (c.z <= 0.0) return vec3(0.0);
+  vec2 q = g - c.xy; float r = length(q) / c.z;
+  if (r > 1.0) return vec3(0.0);
+  float a = atan(q.y, q.x) + (vn(q * 14.0 + c.w) - 0.5) * 0.55 * (0.3 + r);
+  float n = 9.0 + floor(h11(c.w) * 6.0);
+  float s = a / 6.2831853 * n + c.w; float k = floor(s);
+  float w = (abs(fract(s) - 0.5 - (h11(k + c.w * 7.0) - 0.5) * 0.7)) / n * 6.28 * r * c.z;
+  float len = 0.35 + 0.65 * h11(k * 1.7 + c.w);
+  float line = smoothstep(0.0032, 0.0004, w) * step(r, len);
+  float ringR = 0.14 + 0.2 * h11(k * 2.3 + c.w * 3.0) + (h11(k * 5.0) > 0.6 ? 0.22 : 0.0);
+  float ring = smoothstep(0.010, 0.002, abs(r - ringR)) * step(ringR, len) * 0.8;
+  float dust = smoothstep(0.10, 0.0, r) * (0.4 + 0.6 * vn(q * 180.0));
+  float v = max(max(line, ring), dust);
+  return vec3(v, normalize(q + 1e-4) * v);
+}
+
+void main() {
+  vec2 ndc = vUv * 2.0 - 1.0;
+  float mask = texture(uMask, vUv).r;
+  vec3 rw = normalize(uCamFwd + uCamRight * (ndc.x * uTanHalf.x) + uCamUp * (ndc.y * uTanHalf.y));
+  vec3 rd = uShipFromWorld * rw;
+  // The glass is a shell a metre and a half around a point near the headrest, so
+  // what is on it shifts against the world when the head moves, and not when the
+  // ship does.
+  vec3 ro = uEyeShip - vec3(0.0, 0.55, 1.9);
+  float b = dot(ro, rd), t = -b + sqrt(max(b * b - dot(ro, ro) + 2.25, 0.0));
+  vec3 q = (ro + rd * t) / 1.5;
+  vec2 g = q.xy / max(-q.z, 0.15);
+
+  vec2 slope = vec2(0.0); float cover = 0.0;
+  float wet = uGlass.x;
+  if (wet > 0.004 && q.z < 0.0) {
+    vec3 a = beads(g, 9.0, wet, uGlass.w, 1.0);
+    vec3 c = beads(g * 1.13 + 0.07, 21.0, wet * 0.95, uGlass.w * 0.8, 5.0);
+    vec3 e = beads(g * 0.97 - 0.05, 46.0, wet * 0.9, uGlass.w * 0.3, 9.0);
+    slope = a.xy * a.z + c.xy * c.z * 0.7 * (1.0 - a.z) + e.xy * e.z * 0.45 * (1.0 - max(a.z, c.z));
+    cover = max(a.z, max(c.z, e.z * 0.7));
+  }
+  // Breath and rime: creeps in from the frame, thins where the beads have run.
+  float edge = smoothstep(0.45, 1.5, length(g * vec2(0.85, 1.25)));
+  float fr = uGlass.y * clamp(edge * 1.3 + (vn(g * 5.0) - 0.45) * 0.7 + (vn(g * 31.0) - 0.5) * 0.35, 0.0, 1.0);
+  fr *= 1.0 - cover * 0.8;
+
+  vec3 cr = vec3(0.0);
+  for (int i = 0; i < 4; i++) { vec3 k = crack(g, uCrack[i]); if (k.x > cr.x) cr = k; }
+
+  vec2 bend = (slope * 0.055 + cr.yz * 0.02) * vec2(1.0 / uAspect, 1.0);
+  vec2 uv = clamp(vUv - bend, vec2(0.001), vec2(0.999));
+  // A bead that would have refracted the interior shows the world instead; the
+  // interior is drawn over all of this anyway.
+  vec3 sharp = texture(uWorld, uv).rgb;
+  vec3 soft = texture(uSoft, uv).rgb;
+  vec3 col = mix(sharp, soft, clamp(fr * 0.94 + cover * 0.25, 0.0, 1.0));
+  col *= 1.0 - cover * 0.10;
+  // A bead has a bright limb on the side away from the light behind it.
+  col += soft * cover * pow(clamp(length(slope), 0.0, 1.0), 4.0) * 0.5;
+
+  // Wear. Hairlines that only exist when something bright is behind them.
+  float hair = pow(vn(vec2(dot(g, vec2(0.93, 0.36)) * 420.0, dot(g, vec2(-0.36, 0.93)) * 3.0)), 14.0)
+             + pow(vn(vec2(dot(g, vec2(0.2, -0.98)) * 380.0, dot(g, vec2(0.98, 0.2)) * 2.0) + 9.0), 16.0);
+  col += (soft * 0.35 + uGlassLight * 0.02) * hair;
+  col += (soft * 0.10 + uGlassLight * 0.01) * fr;
+  col = mix(col, soft * 1.6 + uGlassLight * 0.06, cr.x * 0.75);
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Bloom, and the end of the chain
+// ---------------------------------------------------------------------------
+
+export const DOWN_FRAG = /* glsl */`
+in vec2 vUv;
+layout(location = 0) out vec4 fragColor;
+uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uFirst;
+vec3 s(vec2 o) { return min(texture(uSrc, vUv + o * uTexel).rgb, vec3(60.0)); }
+float k(vec3 c) { return uFirst > 0.5 ? 1.0 / (1.0 + max(c.r, max(c.g, c.b))) : 1.0; }
+void main() {
+  // Thirteen taps in five overlapping boxes. The first level is weighted by
+  // inverse brightness so one hot pixel cannot make a pulsing blob.
+  vec3 a = s(vec2(-2, 2)), b = s(vec2(0, 2)), c = s(vec2(2, 2)), d = s(vec2(-2, 0)), e = s(vec2(0)), f = s(vec2(2, 0));
+  vec3 g = s(vec2(-2, -2)), h = s(vec2(0, -2)), i = s(vec2(2, -2));
+  vec3 j = s(vec2(-1, 1)), l = s(vec2(1, 1)), m = s(vec2(-1, -1)), n = s(vec2(1, -1));
+  vec3 g0 = (j + l + m + n) * 0.25, g1 = (a + b + d + e) * 0.25, g2 = (b + c + e + f) * 0.25, g3 = (d + e + g + h) * 0.25, g4 = (e + f + h + i) * 0.25;
+  float w0 = 0.5 * k(g0), w1 = 0.125 * k(g1), w2 = 0.125 * k(g2), w3 = 0.125 * k(g3), w4 = 0.125 * k(g4);
+  fragColor = vec4((g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / (w0 + w1 + w2 + w3 + w4), 1.0);
+}
+`;
+
+export const UP_FRAG = /* glsl */`
+in vec2 vUv;
+layout(location = 0) out vec4 fragColor;
+uniform sampler2D uSrc; uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uMix;
+void main() {
+  vec3 c = vec3(0.0);
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    float w = (2.0 - abs(float(i))) * (2.0 - abs(float(j))) / 16.0;
+    c += texture(uSrc, vUv + vec2(i, j) * uTexel).rgb * w;
+  }
+  fragColor = vec4(mix(texture(uPrev, vUv).rgb, c, uMix), 1.0);
+}
+`;
+
+export const FINISH_FRAG = /* glsl */`
+in vec2 vUv;
+layout(location = 0) out vec4 fragColor;
+uniform sampler2D uFrame;
+uniform sampler2D uBloom;
+uniform sampler2D uEnvSH;
+uniform sampler2D uBlueNoise;
+uniform float uExposure;
+uniform float uDitherPhase;
+uniform vec4 uFilm;        // bloom, vignette, aberration, grain
+uniform vec4 uNerve;       // dread 0..1, shock 0..1, heartbeat 0..1, blackout 0..1
+uniform float uAdapt;      // how far the eye opens in the dark
+uniform float uAspect;
+
+float vw_blue(vec2 p) { ivec2 sz = textureSize(uBlueNoise, 0); return texelFetch(uBlueNoise, ivec2(p) % sz, 0).r; }
+vec3 vw_aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+vec3 vw_srgb(vec3 c) {
+  vec3 lo = c * 12.92, hi = 1.055 * pow(max(c, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055;
+  return mix(lo, hi, step(vec3(0.0031308), c));
+}
+void main() {
+  vec2 c = vUv - 0.5; vec2 cc = c * vec2(uAspect, 1.0); float r2 = dot(cc, cc);
+  // A blow lands as the image being struck, not as the image being moved.
+  vec2 uv = vUv + c * (uNerve.y * 0.05 * sin(sqrt(r2) * 40.0 - uDitherPhase * 6.0) * exp(-r2 * 3.0) - uNerve.z * 0.006);
+  float ab = uFilm.z * (0.35 + r2) + uNerve.y * 0.010;
+  vec3 col = vec3(texture(uFrame, uv + c * ab).r, texture(uFrame, uv).g, texture(uFrame, uv - c * ab).b);
+  vec3 bl = texture(uBloom, uv).rgb;
+  col = mix(col, bl, uFilm.x);
+
+  // The eye. The probe's mean radiance is what this room is lit by, so it is
+  // what the pupil answers to; partial, because a dark cloud must stay dark.
+  float amb = max(dot(texelFetch(uEnvSH, ivec2(0), 0).rgb, vec3(0.2126, 0.7152, 0.0722)) * 0.282095, 1e-4);
+  float eye = clamp(pow(0.10 / amb, uAdapt), 0.60, 1.9);
+  col *= uExposure * eye;
+
+  float vig = exp(-r2 * (uFilm.y + uNerve.x * 0.9 + uNerve.z * 0.5));
+  col *= vig;
+  float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = mix(col, vec3(lum) * vec3(0.93, 1.0, 1.05), uNerve.x * 0.35);
+  col *= 1.0 - uNerve.w;
+
+  col = vw_srgb(vw_aces(col));
+  float n = fract(vw_blue(gl_FragCoord.xy) + uDitherPhase) - 0.5;
+  // Grain sits in the shadows, where film and frightened eyes both put it.
+  col += n * (1.0 / 255.0 + (uFilm.w + uNerve.x * 0.03) * (1.0 - smoothstep(0.0, 0.55, lum)) * 0.6);
+  fragColor = vec4(col, 1.0);
+}
+`;

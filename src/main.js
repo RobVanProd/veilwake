@@ -112,7 +112,7 @@ const plume = clouds.lights.add(thrusterPlume({ key: 'ship/thruster' }));
 // thing on screen that says continuously how small the machine is.
 const cockpit = new Cockpit({ clouds });
 cockpit.syncPalette(CLOUD_PALETTE);
-scene.add(cockpit.object3D);
+clouds.pipeline.overlay.add(cockpit.object3D);
 
 // What the ship emits, and the equipment that emits it.
 //
@@ -526,6 +526,7 @@ function render() {
     sizeTo(Math.max(1, Math.round(canvas.clientWidth * dpr)),
            Math.max(1, Math.round(canvas.clientHeight * dpr)));
   }
+  clouds.pipeline.setShip(ship.position, ship.orientation);
   clouds.renderFrame(renderer, scene, camera);
 }
 
@@ -655,7 +656,7 @@ globalThis.GAME = {
 // Compile the cockpit's shaders before the clock starts. A first-frame compile
 // is a hitch the perf budget would report as a real one, and it would land on
 // the opening shot.
-cockpit.warmup(renderer, scene, camera);
+cockpit.warmup(renderer, clouds.pipeline.overlay, camera);
 
 loop.start();
 bootEl.classList.add('gone');

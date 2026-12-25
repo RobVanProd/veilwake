@@ -21,11 +21,38 @@
 // then starts crawling with float32 quantisation, which is the kind of bug that
 // only reproduces in a long session.
 
+import { OCT_DECODE } from './frame.glsl.js';
+
 export const FULLSCREEN_VERT = /* glsl */`
 out vec2 vUv;
 void main() {
   vUv = uv;
   gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+/** The empty sky, shared by the composite and the light probe. Wants uSkyGround,
+ *  uSkyHorizon, uSkyZenith, uSunDir and uSunColor declared. */
+export const SKY_GLSL = /* glsl */`
+vec3 vw_sky(vec3 rd) {
+  float t = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 col = mix(uSkyGround, uSkyHorizon, smoothstep(0.10, 0.50, t));
+  col = mix(col, uSkyZenith, smoothstep(0.50, 0.98, t));
+  float mu = max(dot(rd, uSunDir), 0.0);
+  // A halo, not a disc. The sun is never seen in this game; what is seen is the
+  // part of the sky it happens to be behind. Kept tight on purpose — a wide
+  // bloom washes the hue straight back out of the sky it is sitting in.
+  // The broad term was pow(mu, 16.0) * 0.045, which is still 10% of full
+  // strength 30 degrees off axis — a halo wide enough to fill a frame. Measured
+  // through the real gameplay camera it put the whole image at p50 151, litFrac
+  // 41% and warmth +22.6 with hue separation at exactly 0: an empty sepia sky,
+  // which is precisely the "bland and too perky" this palette exists to remove.
+  // The comment above was right about the principle and wrong about the number.
+  // Tighter and dimmer: the glow now falls to 10% by 12 degrees, so it reads as
+  // the sky being lit from a place rather than as a lamp pointed at the lens.
+  col += uSunColor * (pow(mu, 48.0) * 0.020 + pow(mu, 220.0) * 0.30)
+       * smoothstep(-0.25, 0.05, rd.y);
+  return col;
 }
 `;
 
@@ -205,6 +232,11 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
 
 export const MARCH_FRAG = /* glsl */`
 in vec2 vUv;
+#ifdef ENV_PROBE
+uniform mat3 uWorldFromShip;
+uniform vec3 uSkyZenith, uSkyHorizon, uSkyGround;
+${OCT_DECODE}
+#endif
 layout(location = 0) out vec4 fragColor;
 
 uniform sampler2D uDepth;
@@ -259,6 +291,10 @@ uniform float uLightSubDiv;            // mist sub-samples per metre of span, fo
 uniform sampler2D uBlueNoise;
 
 ${FIELD_GLSL}
+
+#ifdef ENV_PROBE
+${SKY_GLSL}
+#endif
 
 // Henyey-Greenstein, normalised so isotropic scattering returns 1 rather than
 // 1/4pi. Keeping the phase function around unity means the light colours below
@@ -651,8 +687,19 @@ vec3 vw_mist(vec3 rd, float a, float b, float cosT, float jit,
   return rad * (1.0 - exp(-uAerialK * (b - a)));
 }
 
+#ifdef ENV_PROBE
+#define VW_MISS vec4(vw_sky(rd), 1.0)
+#else
+#define VW_MISS vec4(0.0, 0.0, 0.0, 1.0)
+#endif
+
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
+#ifdef ENV_PROBE
+  // The light probe: the same march, looking in every direction at once.
+  vec3 rd = normalize(uWorldFromShip * vw_octDecode(vUv));
+  float dz = 1.0;
+#else
   vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * uTanHalf.x) + uCamUp * (ndc.y * uTanHalf.y));
 
   // Scene depth, point sampled. The composite recomputes this same expression
@@ -661,6 +708,7 @@ void main() {
   // 2x2 instead would be smoother and wrong: there is no surface at the average
   // depth of a silhouette edge.
   float dz = texelFetch(uDepth, ivec2(floor(gl_FragCoord.xy * uDepthStride)), 0).x;
+#endif
   float tScene = uMaxDist;
   if (dz < 1.0) {
     float ndcZ = dz * 2.0 - 1.0;
@@ -679,12 +727,12 @@ void main() {
     t0 = max(t0, min(a, b));
     t1 = min(t1, max(a, b));
   } else if (uCamPos.y < uLayer.x || uCamPos.y > uLayer.y) {
-    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    fragColor = VW_MISS;
     return;
   }
   t0 = max(t0, 0.0);
   if (t1 <= t0) {
-    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    fragColor = VW_MISS;
     return;
   }
 
@@ -894,7 +942,11 @@ void main() {
   // surface rather than only the part inside the layer; dimming it in both
   // places would fog the ship twice.
   float mistT = (dz < 1.0) ? 1.0 : exp(-uAerialK * (tEnd - t0));
+#ifdef ENV_PROBE
+  fragColor = vec4(scatter + vw_sky(rd) * clamp(trans * mistT, 0.0, 1.0), 1.0);
+#else
   fragColor = vec4(scatter, clamp(trans * mistT, 0.0, 1.0));
+#endif
 }
 
 // Known artefact, recorded because it is visible in
@@ -945,15 +997,6 @@ uniform vec3  uSkyHorizon;
 uniform vec3  uSkyGround;
 uniform vec3  uHazeColor;
 uniform float uAerialK;
-uniform float uExposure;
-uniform float uDitherPhase;
-
-uniform sampler2D uBlueNoise;
-
-float vw_blue(vec2 p) {
-  ivec2 sz = textureSize(uBlueNoise, 0);
-  return texelFetch(uBlueNoise, ivec2(p) % sz, 0).r;
-}
 
 float vw_linearDist(ivec2 px, float cosA) {
   float dz = texelFetch(uDepth, px, 0).x;
@@ -963,40 +1006,7 @@ float vw_linearDist(ivec2 px, float cosA) {
   return viewZ / max(cosA, 1e-4);
 }
 
-vec3 vw_sky(vec3 rd) {
-  float t = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-  vec3 col = mix(uSkyGround, uSkyHorizon, smoothstep(0.10, 0.50, t));
-  col = mix(col, uSkyZenith, smoothstep(0.50, 0.98, t));
-  float mu = max(dot(rd, uSunDir), 0.0);
-  // A halo, not a disc. The sun is never seen in this game; what is seen is the
-  // part of the sky it happens to be behind. Kept tight on purpose — a wide
-  // bloom washes the hue straight back out of the sky it is sitting in.
-  // The broad term was pow(mu, 16.0) * 0.045, which is still 10% of full
-  // strength 30 degrees off axis — a halo wide enough to fill a frame. Measured
-  // through the real gameplay camera it put the whole image at p50 151, litFrac
-  // 41% and warmth +22.6 with hue separation at exactly 0: an empty sepia sky,
-  // which is precisely the "bland and too perky" this palette exists to remove.
-  // The comment above was right about the principle and wrong about the number.
-  // Tighter and dimmer: the glow now falls to 10% by 12 degrees, so it reads as
-  // the sky being lit from a place rather than as a lamp pointed at the lens.
-  col += uSunColor * (pow(mu, 48.0) * 0.020 + pow(mu, 220.0) * 0.30)
-       * smoothstep(-0.25, 0.05, rd.y);
-  return col;
-}
-
-// Narkowicz ACES fit. Applied here rather than by the renderer because the
-// clouds are composited in linear HDR against a linear scene buffer, and tone
-// mapping has to happen after that blend or the bright rim of a cloud clips
-// before it has been mixed with anything.
-vec3 vw_aces(vec3 x) {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-
-vec3 vw_srgb(vec3 c) {
-  vec3 lo = c * 12.92;
-  vec3 hi = 1.055 * pow(max(c, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055;
-  return mix(lo, hi, step(vec3(0.0031308), c));
-}
+${SKY_GLSL}
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
@@ -1052,14 +1062,6 @@ void main() {
   }
 
   vec3 col = bg * cloud.a + cloud.rgb;
-  col = vw_aces(col * uExposure);
-  col = vw_srgb(col);
-
-  // Dither before the 8-bit write. A sky this smooth bands into visible steps
-  // otherwise, and the banding is worse than the noise it replaces by a wide
-  // margin.
-  col += (fract(vw_blue(gl_FragCoord.xy) + uDitherPhase) - 0.5) * (1.0 / 255.0);
-
   fragColor = vec4(col, 1.0);
 }
 `;
