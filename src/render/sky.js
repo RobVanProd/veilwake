@@ -53,7 +53,7 @@
 // different last time" without being able to say what the pattern is.
 
 import * as THREE from 'three';
-import { clamp01, lerp } from '../core/math.js';
+import { clamp01, lerp, smoothstep } from '../core/math.js';
 
 const TAU = Math.PI * 2;
 
@@ -80,7 +80,11 @@ export const LUMINARY = {
     elevation: [0.05, 0.22],
     /** Seconds for a full circuit of the sky. */
     period: 900,
-    phase: 0.0,
+    // Starts already risen. At zero the sin-squared rise put the opening at
+    // midnight: 170 s to half light, against a run of four minutes, so the first
+    // third of the game was a black window. It was recorded as a problem with the
+    // opening geometry; it was the clock.
+    phase: 0.19,
     /** Fraction of the cycle it is above the horizon at all. */
     duty: 0.78,
   },
@@ -94,10 +98,13 @@ export const LUMINARY = {
     // reads as a holiday. Pushed toward red and darkened until the frame is lit
     // by something you would rather was not there.
     color: [1.38, 0.54, 0.24],
-    intensity: 0.70,
+    intensity: 0.85,
     elevation: [0.03, 0.14],
     period: 1370,
-    phase: 0.42,
+    // Up while the veil is down, which is the only time it can be the light the
+    // world is lit by. When the veil was moved to start risen this was left where
+    // it was, and for its first twenty minutes the sky never once turned.
+    phase: 0.71,
     // Up for a third of its cycle. Rare enough that its arrival is an event.
     duty: 0.34,
   },
@@ -139,6 +146,13 @@ export const SKY_SATURATION = 0.42;
  */
 export const MEDIUM_ALBEDO = [0.82, 0.94, 0.99];
 
+/**
+ * The ember on demand. A run is five minutes long and this light's own cycle is
+ * twenty-three, so left to itself most players would never see the sky do the
+ * one thing it was designed to do. The director can call it up; see `cue`.
+ */
+export const CUE = { rampSec: 26, ember: 1.05, veil: 0.05, elevation: 0.10 };
+
 /** Smooth rise and fall over a duty cycle, zero outside it. */
 function riseFall(u, duty) {
   if (duty >= 1) return 1;
@@ -174,12 +188,37 @@ export class Luminaries {
     this.haze = new THREE.Vector3();
     this.deepTint = new THREE.Vector3();
     this._v = new THREE.Vector3();
+    this._cues = [];
+    this.keyGain = 1;
     this.update(0);
+  }
+
+  /**
+   * Bring the ember up (`to` 1) or let the sky have its own way again (0), from
+   * time `t`. Kept as a list of dated cues and read back in `update`, so the sky
+   * is still a function of time and a replay still gets the same one.
+   * @param {number} [azimuth] where it rises, radians, as atan2(x, -z)
+   */
+  cue(t, to, azimuth = null) {
+    const last = this._cues[this._cues.length - 1];
+    if ((last ? last.to : 0) === to) return;
+    this._cues.push({ t, to, from: this.lean(t), azimuth: azimuth ?? (last ? last.azimuth : null) });
+    if (this._cues.length > 8) this._cues.shift();
+  }
+
+  /** How far the called-up ember has taken over, 0 to 1. */
+  lean(t) {
+    for (let i = this._cues.length - 1; i >= 0; i--) {
+      const c = this._cues[i];
+      if (t >= c.t) return lerp(c.from, c.to, smoothstep(0, CUE.rampSec, t - c.t));
+    }
+    return 0;
   }
 
   /** @param {number} t simulation seconds */
   update(t) {
-    let best = null;
+    const lean = this.lean(t), cue = this._cues[this._cues.length - 1];
+    let best = null, second = 0;
     for (const L of this.lights) {
       const d = L.def;
       const u = (t / d.period + d.phase) % 1;
@@ -196,10 +235,22 @@ export class Luminaries {
       const ce = Math.cos(el);
       L.dir.set(Math.sin(az) * ce, Math.sin(el), -Math.cos(az) * ce).normalize();
       L.color.set(d.color[0], d.color[1], d.color[2]);
-
-      if (!best || L.intensity > best.intensity) best = L;
+      if (lean > 0) {
+        if (d.key === 'veil') L.intensity *= lerp(1, CUE.veil, lean);
+        if (d.key === 'ember' && CUE.ember * lean > L.intensity) {
+          L.intensity = CUE.ember * lean; L.above = Math.max(L.above, lean);
+          if (cue.azimuth !== null) { const c = Math.cos(CUE.elevation); L.dir.set(Math.sin(cue.azimuth) * c, Math.sin(CUE.elevation), -Math.cos(cue.azimuth) * c); }
+        }
+      }
+      if (!best || L.intensity > best.intensity) { second = best ? best.intensity : 0; best = L; }
+      else second = Math.max(second, L.intensity);
     }
     this.dominant = best;
+    // The march has one key light, and which one it is used to change between two
+    // frames: every shadow in the sky jumped to the other side at full strength.
+    // The key now fades out as another light draws level with it, so the change
+    // of hands happens in the dark.
+    this.keyGain = lerp(0.12, 1, smoothstep(0, 0.30, (best.intensity - second) / Math.max(best.intensity, 1e-4)));
     this._composeSky();
     return this;
   }
@@ -266,7 +317,7 @@ export class Luminaries {
   /** The key light the volumetric march uses for shafts and shadows. */
   keyDirection() { return this.dominant.dir; }
   keyColor(out = new THREE.Vector3()) {
-    return out.copy(this.dominant.color).multiplyScalar(this.dominant.intensity);
+    return out.copy(this.dominant.color).multiplyScalar(this.dominant.intensity * this.keyGain);
   }
 
   /**

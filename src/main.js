@@ -16,12 +16,17 @@ import { Loop } from './core/loop.js';
 import { Rng, seedFrom } from './core/rng.js';
 import { BUDGET } from './core/perf.js';
 import { CloudSystem, CLOUD_PALETTE } from './render/clouds.js';
+import { Quality } from './render/quality.js';
+import { approach, clamp, lerp, shortestAngle, smoothstep } from './core/math.js';
+import { ShipWake } from './render/carve.js';
 import { shipLamp, thrusterPlume, bioluminescence } from './render/lights.js';
 import { Cockpit } from './game/cockpit.js';
 import { Signature } from './game/signature.js';
 import { ShipSystems } from './game/systems.js';
 import { CreatureManager, Listener, createMedium, createSignatureView } from './game/creatures/index.js';
 import { Director, OUTCOME } from './game/director.js';
+import { Encounter } from './game/encounter.js';
+import { StrikeAudio } from './audio/strikes.js';
 import { Captions } from './ui/caption.js';
 import { AudioEngine } from './audio/engine.js';
 import { createAudio } from './audio/soundtrack.js';
@@ -65,8 +70,8 @@ renderer.toneMappingExposure = 1.0;
 
 // Device pixel ratio is capped. An uncapped ratio on a 4K display quadruples the
 // cost of a full-screen ray march for a difference nobody can see, and it is the
-// most common reason a browser game is inexplicably slow on good hardware.
-const MAX_DPR = 1.5;
+// most common reason a browser game is inexplicably slow on good hardware. How
+// far is the quality level's to say: see render/quality.js.
 
 const scene = new THREE.Scene();
 // No scene fog: the cloud composite applies its own aerial perspective to
@@ -84,6 +89,9 @@ camera.position.set(0, 0, 0);
 
 const rng = new Rng(seedFrom('veilwake:phase0'));
 const clouds = new CloudSystem({ renderer, seed: 'veilwake', quality: 'high' });
+// `?quality=high` pins it, for measuring: the tests judge a picture, and a slow
+// machine must not be handed a different one half way through.
+const quality = new Quality({ clouds, pinned: new URLSearchParams(location.search).get('quality') });
 
 // The ship's own lights.
 //
@@ -97,8 +105,14 @@ const clouds = new CloudSystem({ renderer, seed: 'veilwake', quality: 'high' });
 // world this dark the lamp is not a convenience, it is the only thing the player
 // owns that pushes back on it, and it is also the loudest thing they can do on
 // the photic channel. Beauty is the bait.
-const lampL = clouds.lights.add(shipLamp({ key: 'ship/lamp/port' }));
-const lampR = clouds.lights.add(shipLamp({ key: 'ship/lamp/stbd' }));
+//
+// Drawn softer and wider than they are authored. From the pilot's seat a cone is
+// always seen end on, so in thick cloud two tight lamps were two white discs
+// hanging in the glass like eyes; a broad pair with a long knee lights the wall
+// ahead as one pool. `intensity` is untouched, so what they give away is too.
+const LAMP_LOOK = { drawGain: 0.07, radius: 130, cone: { inner: 0.0, outer: 0.62 } };
+const lampL = clouds.lights.add(shipLamp({ key: 'ship/lamp/port', ...LAMP_LOOK }));
+const lampR = clouds.lights.add(shipLamp({ key: 'ship/lamp/stbd', ...LAMP_LOOK }));
 const plume = clouds.lights.add(thrusterPlume({ key: 'ship/thruster' }));
 
 // The cockpit. Real geometry welded to the ship, drawn into the same linear HDR
@@ -111,7 +125,7 @@ const plume = clouds.lights.add(thrusterPlume({ key: 'ship/thruster' }));
 // thing on screen that says continuously how small the machine is.
 const cockpit = new Cockpit({ clouds });
 cockpit.syncPalette(CLOUD_PALETTE);
-scene.add(cockpit.object3D);
+clouds.pipeline.overlay.add(cockpit.object3D);
 
 // What the ship emits, and the equipment that emits it.
 //
@@ -120,7 +134,10 @@ scene.add(cockpit.object3D);
 // truth for "how bright is the ship" is precisely how a signature system starts
 // lying to the player about the thing they are trying to manage.
 const systems = new ShipSystems({ lights: clouds.lights });
-const signature = new Signature();
+// The medium is what makes cloud a place to hide and not a backdrop: it soaks up
+// heat, it thickens the wake of anything that hurries through it, and it carries
+// both trails off on the wind. Left out, every one of those ran on its default.
+const signature = new Signature({ medium: clouds });
 
 // The instrument cluster reads the live signature. Assigned rather than passed
 // because the cockpit is constructed above the Signature and reordering the two
@@ -128,6 +145,8 @@ const signature = new Signature();
 // Without this the centre of the panel is a dark unlit grid: the one instrument
 // that makes the whole console mean something, sitting dead.
 cockpit.signature = signature;
+// And the reactor's own state, for the scan line and its switch.
+cockpit.systems = systems;
 
 // Sound. Until this line the game was silent — 46 authored tracks, a director
 // that picks eight-second windows by threat model, creature voice synthesis, and
@@ -180,7 +199,8 @@ const creatureSignature = createSignatureView(signature, { positions: { at: ship
 // is comfortably outside its hearing until the player does something loud.
 creatures.add(new Listener({
   position: { x: 900, y: 760, z: -5200 },
-  seed: seedFrom('listener/first'),
+  rng: new Rng(seedFrom('listener/first')),
+  strikes: true,
   // §10.1: it carves because it is enormous. The flag defaults to false so that
   // contract tests can pin a creature and study one behaviour at a time, which
   // meant that in the actual game nothing ever carved anything — the corridor
@@ -197,7 +217,15 @@ creatures.add(new Listener({
 // with "Cannot access 'ship' before initialization" and takes the page with it.
 const creatureCtx = {
   t: 0, tick: 0, shipPos: null,
+  /** Strikes push here and the encounter drains it; buoys are heard from here. */
+  events: [], decoys: null,
   medium: creatureMedium, signature: creatureSignature,
+  // The trails are not on the view, and the Wake Hunter falls back to an empty
+  // set without saying so: for as long as they have been in the game the four of
+  // them have been hunting by smell in a world with no smell in it.
+  trails: signature,
+  // What it can do to the medium, besides leave a hole in it.
+  billow: (p, o) => clouds.billow(p, o),
   rng: () => rng.float(),
 };
 
@@ -247,7 +275,9 @@ function syncCreatureLights() {
       // at the lamp's ratio floods everything. Measured at 40000 lm through the
       // lamp's constant, the clamp pinned it at 9 and the frame's blown fraction
       // went from 7.3 to 20.9 percent — the whole canopy washed cyan.
-      intensity: Math.min(lm / 22000, 1.5),
+      //
+      // A discharge is the exception: for a third of a second it is meant to.
+      intensity: Math.min(lm / 22000, 1.5 + 5 * (c.flash || 0)),
       position: [c.position.x, c.position.y, c.position.z],
     });
   }
@@ -259,13 +289,19 @@ const ship = new Flight({ rng });
 const pad = new Gamepad();
 const controls = new Controls(input, pointer, pad);
 const shipCam = new ShipCamera(camera);
+const shipWake = new ShipWake();
+const MASS = { x: 0, y: 0, z: 0 };
 
 // The slice: what happens, and what makes it happen. Constructed after the ship
 // and controls it reads, and updated last each frame so a beat can advance on
 // the same step the player earned it.
 const captions = new Captions();
+const strikeAudio = new StrikeAudio(audioEngine);
+const encounter = new Encounter({ ship, shipCam, clouds, creatures, controls, systems, sfx: strikeAudio });
+encounter.onSay = (t) => captions.say(t);
+creatureCtx.decoys = encounter.decoys;
 const director = new Director({
-  clouds, creatures, signature, systems, ship, controls, rng: () => rng.float(),
+  clouds, creatures, signature, systems, ship, controls, encounter, creatureCtx, rng: () => rng.float(),
 });
 director.onCaption = (t) => captions.say(t);
 let endingShown = false;
@@ -358,13 +394,24 @@ const state = { heading: 0 };
 function update(dt) {
   pad.update();
   controls.update(dt).applyTo(ship);
+  if (!encounter.helm) {
+    // Nothing answers while the reactor is down, and nothing ever does again
+    // once it has you.
+    ship.input.throttle = 0; ship.input.boost = false;
+    if (encounter.dead) ship.input.pitch = ship.input.yaw = ship.input.roll = 0;
+  }
 
   // The medium pushes back. Turbulence is an acceleration on the body, not
   // screen shake: the player has to fly against it, and the camera shakes only
   // because the ship did.
-  const flow = clouds.flowAt ? clouds.flowAt(ship.position.x, ship.position.y, ship.position.z) : null;
-  const density = clouds.densityAt
-    ? clouds.densityAt(ship.position.x, ship.position.y, ship.position.z) : 0;
+  //
+  // Read a second and a bit ahead of the nose, because that is the air the hull
+  // is about to hit. At the hull itself the answer is now always "clear": the
+  // ship has just pushed that vapour out of the way.
+  const LEAD = 1.35, V = ship.velocity;
+  const ax = ship.position.x + V.x * LEAD, ay = ship.position.y + V.y * LEAD, az = ship.position.z + V.z * LEAD;
+  const flow = clouds.flowAt(ax, ay, az);
+  const density = clouds.densityAt(ax, ay, az);
   if (flow) {
     TURB.set(flow.x, flow.y, flow.z).multiplyScalar(2.4 * (0.25 + density));
     // Vertical coupling is deliberately weaker than horizontal. Convection in a
@@ -383,22 +430,33 @@ function update(dt) {
     TURB.x += Math.sin(loop.simTime * 3.1 + 1.7) * chop;
     TURB.y += Math.sin(loop.simTime * 2.3) * chop * 0.7;
     TURB.z += Math.sin(loop.simTime * 2.9 + 4.1) * chop * 0.5;
+    // Ballast. Even at a third coupling the updraughts add up, and hands off the
+    // stick the ship rose from 700 m to 1090 m in under two minutes, which is out
+    // of the top of the weather: the whole last half of the game was being played
+    // in empty air with nothing to hide in. She is trimmed to float at the depth
+    // the clouds are, and lets go of that the moment she is asked to climb.
+    const off = ship.position.y - TRIM.y, past = Math.sign(off) * Math.max(0, Math.abs(off) - TRIM.slack);
+    TURB.y -= TRIM.accel * Math.max(-1, Math.min(1, past / TRIM.over)) * (1 - Math.min(1, Math.abs(ship.input.pitch) * 3));
     ship.setTurbulence(TURB, Math.min(density * 1.6, 1));
   }
 
   ship.step(dt);
-  controls.updateRumble(ship, { electrical: 0, damage: 0 });
+  shipWake.update(clouds.carve, clouds.toMass(ship.position, MASS), ship.velocity);
+  controls.updateRumble(ship, { electrical: 1 - encounter.power, damage: Math.max(encounter.shock, encounter.heart * 0.6) });
   shipCam.update(ship, dt, loop.simTime);
   // After the camera, so the interior is lit for the eye position actually used
   // this frame rather than the previous one.
-  cockpit.update(dt, ship, camera, controls.lightsOn);
+  const lampsLit = controls.lightsOn && encounter.helm;
+  if (cockpit.state) Object.assign(cockpit.state, encounter.cockpit);
+  cockpit.update(dt, ship, camera, lampsLit);
 
   // The player's switches drive the equipment; the equipment drives the
   // emissions. Routed through `systems` rather than read separately by the
   // signature, so there is exactly one answer to "is the lamp on".
   const edges = controls.consumeEdges();
-  systems.lampOn = controls.lightsOn;
-  if (edges.scan) systems.requestScan();
+  systems.lampOn = lampsLit;
+  if (edges.scan && encounter.helm) systems.requestScan();
+  if (edges.buoy) encounter.dropBuoy();
 
   // Signature updates AFTER the ship has moved and the equipment has been set,
   // and BEFORE anything senses it — a creature reacting to last frame's
@@ -413,6 +471,8 @@ function update(dt) {
   creatureCtx.tick = loop.tick;
   creatureCtx.shipPos = ship.position;
   creatures.update(dt, loop.tick, creatureCtx);
+  // And what they did about it lands on the ship before anything is drawn.
+  encounter.update(dt, loop.simTime, creatureCtx.events);
 
   // Hand the renderer every corridor being carved, so the cleared air a 240 m
   // animal pushed through the field is actually visible. The fields are passed
@@ -440,7 +500,9 @@ function update(dt) {
   audioRefs.ship = ship;
   audioRefs.creatures = creatures;
   audio.frame(dt, loop.simTime, audioRefs);
-  if (director.outcome !== OUTCOME.RUNNING && !endingShown) {
+  // Being taken is something that happens to the player, not a card that
+  // appears: the words wait until the light has gone.
+  if (director.outcome !== OUTCOME.RUNNING && !endingShown && (!encounter.dead || encounter.done)) {
     endingShown = true;
     captions.showEnding(director.outcome, { attempts: director.attempts });
   }
@@ -452,7 +514,7 @@ function update(dt) {
   // beams diverge slightly — a single centred lamp reads as a torch taped to a
   // camera, two read as a vehicle.
   const p = ship.position, f = ship.forward, r = ship.right, u = ship.up;
-  const on = controls.lightsOn;
+  const on = lampsLit;
   // The lamps splay outward and slightly down rather than pointing along the
   // view axis. Aimed straight ahead they sit exactly on the axis the camera
   // looks down, and a cone seen end-on integrates to a featureless white disc —
@@ -489,11 +551,46 @@ function update(dt) {
   });
 
   clouds.update(dt, camera);
+  dressGlass(dt, density);
   input.endFrame();
   pointer.endFrame();
 }
 
 const TURB = new THREE.Vector3();
+const TRIM = { y: 760, slack: 60, over: 200, accel: 2.6 };
+
+// What the weather and the speed have done to the canopy, and where the rear
+// camera is. Wetness is an accumulator and not a readout: a ship that has been in
+// cloud comes out of it streaming, and dries.
+//
+// The camera is on a gimbal and turns to whatever the listening set can hear
+// back there, tightening as it gets loud. Bolted straight aft it had the animal
+// in frame in two looks out of three, and in the seconds before a ram it was a
+// smudge at the edge. It is no quicker than a motor, so it can be outrun.
+const TAIL = { yaw: 0, pitch: 0, fov: 66, wide: 66, tight: 20, slew: 1.9, yawMax: 1.30, pitchMax: 0.70 };
+const TAIL_E = new THREE.Euler(0, 0, 0, 'YXZ'), TAIL_Q = new THREE.Quaternion();
+function trainTail(cam, dt) {
+  const k = encounter.contact, T = TAIL, step = T.slew * dt;
+  const off = shortestAngle(Math.PI, k.bearing), live = k.strength > 0.15 && Math.abs(off) < T.yawMax + 0.3;
+  T.yaw += clamp((live ? clamp(-off, -T.yawMax, T.yawMax) : 0) - T.yaw, -step, step);
+  T.pitch += clamp((live ? clamp(k.elevation, -T.pitchMax, T.pitchMax) : 0) - T.pitch, -step, step);
+  T.fov = approach(T.fov, live ? lerp(T.wide, T.tight, smoothstep(0.2, 0.8, k.strength)) : T.wide, 1.6, dt);
+  cam.position.copy(ship.position).addScaledVector(ship.forward, -7).addScaledVector(ship.up, 1.6);
+  cam.quaternion.copy(ship.orientation).multiply(TAIL_Q.setFromEuler(TAIL_E.set(T.pitch, Math.PI + T.yaw, 0)));
+  if (Math.abs(cam.fov - T.fov) > 0.05) { cam.fov = T.fov; cam.updateProjectionMatrix(); }
+  cam.updateMatrixWorld();
+}
+function dressGlass(dt, density) {
+  const g = clouds.pipeline.glass, k = 1 - Math.exp(-dt * (density * 1.5 > g.wet ? 0.55 : 0.09));
+  g.wet += (Math.min(density * 1.5, 1) - g.wet) * k;
+  g.frost += (0.10 + 0.30 * (1 - encounter.power) - g.frost) * (1 - Math.exp(-dt * 0.35));
+  g.airspeed = Math.min(ship.speed / 170, 1);
+  g.time = loop.simTime;
+  const a = clouds.sky.ambientTop; g.light.set(a.x * 2, a.y * 2, a.z * 2);
+  const s = clouds.pipeline.scope;
+  s.on = !!cockpit.scopeWanted && encounter.power > 0.3;
+  trainTail(s.camera, dt);
+}
 
 /** When set, render() uses this size instead of the element's. Capture only. */
 let forcedSize = null;
@@ -513,10 +610,12 @@ function render() {
   if (forcedSize) {
     sizeTo(forcedSize[0], forcedSize[1]);
   } else {
-    const dpr = Math.min(devicePixelRatio || 1, MAX_DPR);
+    const dpr = Math.min(devicePixelRatio || 1, quality.maxDpr);
     sizeTo(Math.max(1, Math.round(canvas.clientWidth * dpr)),
            Math.max(1, Math.round(canvas.clientHeight * dpr)));
   }
+  clouds.pipeline.setShip(ship.position, ship.orientation);
+  cockpit.seat(ship);
   clouds.renderFrame(renderer, scene, camera);
 }
 
@@ -533,6 +632,7 @@ const menus = new Menus({
   loop, pad, input, shipCam, controls, hud,
   onRestart: () => { endingShown = false; captions.hideEnding(); director.restart(); },
   onAudio: (bus, value) => audioEngine.setVolume(bus, value),
+  onQuality: (index) => quality.choose(index),
 });
 
 // ---------------------------------------------------------------------------
@@ -541,6 +641,7 @@ const menus = new Menus({
 let diagTimer = 0;
 const baseRender = loop.render;
 loop.render = (alpha, frameMs) => {
+  quality.frame(frameMs);
   baseRender(alpha, frameMs);
   diagTimer += frameMs;
   if (diagTimer < 250) return;
@@ -563,8 +664,8 @@ globalThis.GAME = {
   ship, controls, shipCam, input, pointer, pad,
   /** The light registry, so a capture can inspect what was actually lit. */
   lights: clouds.lights,
-  cockpit, systems, signature, creatures, director, captions, views,
-  audio, audioEngine, hud, menus,
+  cockpit, shipWake, systems, signature, creatures, director, encounter, strikeAudio, creatureCtx, captions, views,
+  audio, audioEngine, hud, menus, quality,
   /** Where the ship was `ageSec` ago — the sound source, not the ship. */
   shipPositionAt,
   stats: () => loop.perf.stats(),
@@ -646,7 +747,7 @@ globalThis.GAME = {
 // Compile the cockpit's shaders before the clock starts. A first-frame compile
 // is a hitch the perf budget would report as a real one, and it would land on
 // the opening shot.
-cockpit.warmup(renderer, scene, camera);
+cockpit.warmup(renderer, clouds.pipeline.overlay, camera);
 
 loop.start();
 bootEl.classList.add('gone');

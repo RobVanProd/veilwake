@@ -60,7 +60,10 @@ export class Loop {
     if (!this.running) return;
     this._raf = requestAnimationFrame(this._frame);
 
-    const frameMs = now - this._last;
+    // The browser stamps a frame with when it began, which after a slow start-up
+    // is before start() was called, and a negative frame is time the game then
+    // owes before it moves.
+    const frameMs = Math.max(0, now - this._last);
     this._last = now;
     this.perf.frame(frameMs);
 

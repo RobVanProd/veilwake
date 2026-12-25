@@ -37,7 +37,7 @@
 <div id="summary" class="wait">running…</div>
 <div id="suites"></div>
 
-<iframe id="rig" src="../index.html" title="game under test"></iframe>
+<iframe id="rig" src="../index.html?quality=high" title="game under test"></iframe>
 
 <script type="module">
 const v = Date.now();
@@ -46,7 +46,10 @@ const suites = document.getElementById('suites');
 let pass = 0, fail = 0;
 
 function render(title, r, note) {
-  pass += r.pass; fail += r.fail.length;
+  // Counted from the results and not from what a suite says about itself: one that
+  // returned `fail` as a number made the total NaN, NaN is falsy, and the page
+  // said "all passed" over a suite that could not run.
+  for (const x of r.results) { if (x.ok) pass += 1; else fail += 1; }
   const h = document.createElement('h2');
   h.textContent = title + (note ? ` — ${note}` : '');
   suites.appendChild(h);
@@ -80,10 +83,14 @@ function finish() {
 const HEADLESS = [
   ['./controls.test.js', 'control polarity', 'measured against real ship motion'],
   ['./lights.test.js', 'light registry', 'packing, culling and the shadow budget'],
+  ['./camera.test.js', 'the pilot\'s head', 'it stays in the cabin and it comes back round'],
+  ['./quality.test.js', 'picture quality', 'a slow machine gets a way down, and nobody else does'],
+  ['./strike.test.js', 'being attacked', 'every attack is announced, and every answer to it works'],
   ['./creature.test.js', 'creature contract', 'transmission, attention and the state machine'],
   ['./lantern.test.js', 'the Lantern', 'the dimming, and why it is not a timer'],
   ['./wakehunter.test.js', 'the Wake Hunter', 'it follows the trail, and cannot smell the ship'],
   ['./choir.test.js', 'the Choir', 'it repeats, it never commits, and it never invents'],
+  ['./bodies.test.js', 'the bodies', 'they are where the simulation says, whole, and affordable'],
 ];
 for (const [path, title, note] of HEADLESS) {
   try {
@@ -118,6 +125,9 @@ try {
   })();
   const mood = await import(`./mood.test.js?v=${v}`);
   render('art direction', mood.run(GAME), 'dark, cold, and blazing where it should be');
+
+  const cockpit = await import(`./cockpit.test.js?v=${v}`);
+  render('the cockpit', await cockpit.run(GAME), 'the light is for this cabin, and the pilot can see out');
 
   const corridor = await import(`./corridor.test.js?v=${v}`);
   render('corridor carving', corridor.run(GAME), 'the tube the Listener leaves behind');

@@ -34,6 +34,7 @@
 // and otherwise only knows how to draw.
 
 import { installStyles, installTokens, FADE } from './hud.js';
+import { QUALITY_STEPS } from '../render/quality.js';
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -70,6 +71,8 @@ export const SETTINGS_DEFAULTS = {
   master: 0.8,
   music: 0.7,
   sfx: 1.0,
+  // An index into QUALITY_STEPS, and 0 is `auto`.
+  quality: 0,
 };
 
 /**
@@ -390,6 +393,7 @@ export class Menus {
    * @param {(bus:'master'|'music'|'sfx', value:number)=>void} [opts.onAudio]
    *   Called whenever a bus slider moves and once per bus on construction, so a
    *   mixer built later needs one line: `onAudio: (b, v) => audio.setVolume(b, v)`.
+   * @param {(index:number)=>void} [opts.onQuality] an index into QUALITY_STEPS
    * @param {()=>void} [opts.onStart]    the title was dismissed
    * @param {()=>void} [opts.onRestart]  the player asked to go again
    * @param {()=>void} [opts.onTitle]    back to the title mid-run; row is hidden if absent
@@ -400,7 +404,7 @@ export class Menus {
     parent = document.body,
     loop = null, pad = null, input = null,
     shipCam = null, controls = null, hud = null,
-    onAudio = null, onStart = null, onRestart = null, onTitle = null,
+    onAudio = null, onQuality = null, onStart = null, onRestart = null, onTitle = null,
     livingTitle = true, showTitle = true,
   } = {}) {
     installTokens();
@@ -408,7 +412,7 @@ export class Menus {
 
     this.loop = loop; this.pad = pad; this.input = input;
     this.shipCam = shipCam; this.controls = controls; this.hud = hud;
-    this.onAudio = onAudio; this.onStart = onStart;
+    this.onAudio = onAudio; this.onQuality = onQuality; this.onStart = onStart;
     this.onRestart = onRestart; this.onTitle = onTitle;
 
     /**
@@ -645,6 +649,7 @@ export class Menus {
       this.onAudio('music', s.music);
       this.onAudio('sfx', s.sfx);
     }
+    if (this.onQuality) this.onQuality(s.quality);
     return this;
   }
 
@@ -662,6 +667,7 @@ export class Menus {
     if (this.onAudio && (key === 'master' || key === 'music' || key === 'sfx')) {
       this.onAudio(key, s[key]);
     }
+    if (this.onQuality && key === 'quality') this.onQuality(s.quality);
     saveSettings(this.settings);
   }
 
@@ -725,6 +731,10 @@ export class Menus {
       slider('padSensitivity', 'stick sensitivity', 'How far the ship answers a given deflection of the stick.',
         { min: 0.3, max: 2.5, step: 0.1, format: times }),
       toggle('invertPadPitch', 'invert stick pitch', 'Pull back to climb, as in an aircraft.', 'inverted', 'normal'),
+
+      { kind: 'header', label: 'picture' },
+      slider('quality', 'picture quality', 'Auto starts high and steps down if the game runs slowly. Lower it if the ship feels like it is flying through treacle.',
+        { min: 0, max: QUALITY_STEPS.length - 1, step: 1, format: (v) => QUALITY_STEPS[Math.round(v)] || QUALITY_STEPS[0] }),
 
       { kind: 'header', label: 'audio' },
       slider('master', 'master', 'Everything.'),

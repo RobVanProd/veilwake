@@ -62,6 +62,7 @@ import {
   vec, makeMediumSample,
 } from './creature.js';
 import { clamp, clamp01, lerp, shortestAngle } from '../../core/math.js';
+import { Dart } from './strike.js';
 
 /**
  * Everything the Wake Hunter is, in one block.
@@ -471,6 +472,9 @@ export class WakeHunter extends Creature {
     this.heading = opts.heading ?? 0;
     this.pitch = 0;
     this.speed = 0;
+    /** The ramming run, or null. Opt-in; see strike.js. */
+    this.strikes = opts.strikes ? new Dart({ rng: this.rngBehaviour }) : null;
+    this.strike = 0;
 
     /**
      * Which channel the last thing it noticed came in on. Drives
@@ -900,6 +904,7 @@ export class WakeHunter extends Creature {
     // produced one.
     if (ctx.t - this.lastPerceptTime > 0.5) this.trailExcess = 0;
     this._voice(t);
+    if (this.strikes && this.strikes.update(dt, ctx, this)) return;
 
     const state = this.state;
     let want = WAKE_HUNTER.speedMps[state] ?? 0;

@@ -1,11 +1,128 @@
 # Gallery
 
-Captures from the running game, in the order the work happened. Every one is
-produced by `GAME.capture()` — the simulation seeked to an exact tick and
-rendered explicitly — so any of them can be reproduced byte-for-byte.
+Captures from the running game, produced by `GAME.capture()`: the simulation is
+stepped to a tick and rendered explicitly, so any of them can be shot again. The
+page runs a few live ticks before a script takes hold of it, so a re-shoot
+matches in content, and the flicker of a lamp or a drop on the glass may not.
 
-Start at **11–12**: the monsters. Until very recently nothing in this game had
-ever been drawn — all four creatures existed only in the simulation.
+**17–39 are the build as it is.** Everything after that is how it got here, and
+shows an older sky, an older cockpit and older animals.
+
+17–20, 22 and 24–26 are frames from three scripted players flying the slice.
+30–39 are portraits: the animal is posed, and the cockpit hidden.
+
+---
+
+## Holes
+
+### 17 — One you made
+![a hole through a cloud, seen from inside the cockpit](17-a-hole-you-made.png)
+
+Fly through a mass, come out, turn round. The dark at the end is the night on the
+far side. It is cut out of the density everything reads, so it is a line of sight
+to whatever is standing at the other end.
+
+It took two goes to look like this. The first was a perfect circle with a smooth
+white tyre round it, two per cent out of round when measured, because noise that
+differs along a tunnel averages out to nothing when you look down it. The shape
+is in the bore now.
+
+---
+
+## Being hunted
+
+### 26 — Under the nose
+![the Listener passing below the canopy](26-under-the-nose.png)
+
+Quiet running at 82 m/s. It has not heard anything.
+
+### 18 — It heard
+![the Listener's open mouth coming up over the console](18-the-mouth.png)
+
+A little over a second from the mouth clearing the cloud to contact. It is aimed
+at where it last heard you, which is the whole of the defence.
+
+### 19 — Taken
+![looking back out of the throat through cracked glass](19-taken.png)
+
+The third hit. The view stays in the seat.
+
+---
+
+## The cockpit
+
+The cabin's own light is baked: every strip, lamp and screen, and the daylight
+through the glass from each direction, traced through the room beforehand and
+mixed live. What the sky does to the walls is the sky that is outside.
+
+### 20 — Cruise
+![cruise](20-cockpit-cruise.png)
+
+Three hooded screens: flight, the six channels you are heard and seen by, and
+the ship. The vapour gauge says CLOUD because it is in one.
+
+### 21 — The darkest the sky gets
+![darkest sky](21-cockpit-darkest-sky.png)
+
+### 22 — The tail camera
+![a Wake Hunter on the right-hand screen](22-cockpit-tail-camera.png)
+
+When something is behind you the right-hand screen changes to the tail camera,
+which turns to look at it and sees heat. Pale things in it are alive.
+
+### 23 — Hull critical
+![hull critical](23-cockpit-hull-critical.png)
+
+### 24 — Under the ember
+![ember light](24-cockpit-ember.png)
+
+The same paint as 20.
+
+### 25 — The Listener, crossing
+![the Listener crossing overhead](25-cockpit-listener-ahead.png)
+
+A hundred and thirty metres off, close enough for its passing to shake the seat.
+
+---
+
+## The animals
+
+### 30, 31 — The Listener
+![the Listener against cloud](30-listener-in-the-cloud.png)
+![its throat, by lamplight](31-listener-throat.png)
+
+Blind; the ears are most of the head. The throat is a real one, 104 m long and
+closed at the end, because the camera goes down it.
+
+### 32, 38, 33 — The Lantern
+![the ring of lights](32-lantern-ring.png)
+![with every light out](38-lantern-gone-dark.png)
+![the discharge](33-lantern-flash.png)
+
+One animal, and the lights are its fingertips. They go out one by one as it
+places you, so the last thing you learn is what was holding them.
+
+### 34, 35, 39 — The Wake Hunter
+![a pack](34-wake-hunters-pack.png)
+![from above](35-wake-hunter-above.png)
+![jaws open](39-wake-hunter-jaws.png)
+
+A lance with rows of paddles. It follows the trail that speed leaves.
+
+### 36, 37 — The Choir
+![a flash of echo through the shoal](36-choir-echo.png)
+![the shoal in the shape of a Listener](37-choir-as-listener.png)
+
+It repeats what it hears. A flock near an echo draws together into the outline of
+whatever made the sound, holds it for seven seconds, and comes apart. The echoes
+here were injected; none was waited for in play.
+
+---
+
+# How it got here
+
+Older frames, in roughly the order the work happened. The cockpit in 05 and 13
+and the creatures in 11, 12 and 14 have since been replaced.
 
 ---
 
@@ -28,7 +145,7 @@ speed is what writes the trail it follows.
 
 ---
 
-## The creatures
+## The first bodies
 
 ### 11 — The Listener
 ![the Listener](11-the-listener.png)
@@ -60,8 +177,6 @@ emissive to the camera and invisible to the cloud, which is the difference
 between a light and a picture of one.
 
 ---
-
-## The luminaries
 
 ## The luminaries
 

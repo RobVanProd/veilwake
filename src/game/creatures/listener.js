@@ -43,6 +43,7 @@ import {
 } from './creature.js';
 import { clamp, clamp01, shortestAngle } from '../../core/math.js';
 import { CorridorField } from './corridor.js';
+import { Breach } from './strike.js';
 
 /**
  * Everything the Listener is, in one block.
@@ -258,6 +259,19 @@ export class Listener extends Creature {
      */
     this.carving = opts.carving ?? false;
 
+    /**
+     * The attack, or null. Opt-in for the same reason carving is: a contract
+     * test wants an animal that is only listening. `track` is what the attack
+     * aims with, the last place a sound came from and how that place was moving,
+     * and it is built from percepts alone.
+     */
+    this.strikes = opts.strikes
+      ? new Breach({ rng: this.rng ? this.rng.fork(RNG_TAG.BEHAVIOUR ^ 0x5117) : null }) : null;
+    this.track = null;
+    this.gape = 0;
+    this.strike = 0;
+    this.pitch = 0;
+
     this._percepts = [];
     this._local = makeMediumSample();
     this._lastBearing = null;
@@ -281,6 +295,7 @@ export class Listener extends Creature {
 
   /** §10.1. The one number the silence moves. */
   currentThreshold() {
+    if (this.strikes && this.strikes.phase === 'lunge') return this.strikes.cfg.lungeDeafDb;
     return this.listening ? LISTENER.listeningThreshold : LISTENER.threshold;
   }
 
@@ -350,9 +365,25 @@ export class Listener extends Creature {
               positionExact: rec.positionExact,
               g_mean: terms.g_mean,
               threshold: thr,
+              source: { id: 'ship', x: src.x, y: src.y, z: src.z, t: ctx.t - tau },
             }));
         }
       }
+    }
+
+    // A noise is a noise. It has no way of knowing that one of them is a buoy.
+    if (ctx.decoys) for (const b of ctx.decoys) {
+      if (b.dead) continue;
+      const terms = this.measurePath(medium, ear, b, ctx.t);
+      const received = acousticReceived(b.acousticDb, terms);
+      const thr = this.currentThreshold();
+      if (received <= thr) continue;
+      const sigma = acousticBearingSigma(terms);
+      out.push(makePercept('acoustic', received, wrapAngle(azimuth(ear, b) + this._gauss() * sigma), sigma,
+        vdist(ear, b) / SOUND_SPEED, perceptExcess(received, thr, this.saturation) * (1 - clamp01(sigma)), true, {
+          emitted: b.acousticDb, distance: terms.distance, positionExact: true, g_mean: terms.g_mean, threshold: thr,
+          source: { id: b.id, x: b.x, y: b.y, z: b.z, t: ctx.t },
+        }));
     }
 
     // §5.3. Reverberation in ducts, from the creature's own forked stream.
@@ -414,6 +445,7 @@ export class Listener extends Creature {
   onPercept(p, ctx) {
     if (p.channel !== 'acoustic') return;
     this._lastBearing = p.bearing;
+    if (p.source) this._follow(p.source, ctx.t);
 
     const g = p.g_mean ?? 0;
     const n = 20 - 8 * g;
@@ -456,8 +488,37 @@ export class Listener extends Creature {
   // §10.1 Behaviour
   // -------------------------------------------------------------------------
 
+  /**
+   * Draw a line through where the noise has been coming from.
+   *
+   * Two positions and two times make a velocity, which is all dead reckoning
+   * needs and all it gets. Switching to a different noise starts the line again.
+   *
+   * `t` is when the noise was made and `heard` is when it got here. At a
+   * kilometre those are three seconds apart, and confusing them had it treating a
+   * ship at full throttle as one that had gone silent.
+   */
+  _follow(s, now) {
+    const k = this.track, dt = k ? s.t - k.t : 0;
+    if (!k || k.id !== s.id || dt > 4) {
+      this.track = { id: s.id, x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0, t: s.t, heard: now, n: 1 };
+      return;
+    }
+    k.heard = now;
+    if (dt < 0.05) return;
+    const w = clamp01(dt / 0.45);
+    k.vx += ((s.x - k.x) / dt - k.vx) * w;
+    k.vy += ((s.y - k.y) / dt - k.vy) * w;
+    k.vz += ((s.z - k.z) / dt - k.vz) * w;
+    k.x = s.x; k.y = s.y; k.z = s.z; k.t = s.t; k.n++;
+  }
+
+  /** The strike used the silence up; the next natural one is a full interval off. */
+  restartSilence(t) { this._nextSilenceAt = t + this._draw(LISTENER.silenceEverySec); }
+
   behave(dt, ctx) {
     const t = ctx.t;
+    if (this.strikes && this.strikes.update(dt, ctx, this)) return;
     this._silence(t);
     this._voice(t);
 

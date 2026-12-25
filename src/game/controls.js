@@ -30,8 +30,10 @@ export const BINDINGS = {
   scan:       ['KeyF'],
   liftUp:     ['KeyR'],
   liftDown:   ['KeyC'],
-  strafeL:    ['KeyZ'],
-  strafeR:    ['KeyV'],
+  // Was KeyZ, which is also `cutEngines`: going quiet slid the ship sideways.
+  strafeL:    ['KeyV'],
+  strafeR:    ['KeyB'],
+  buoy:       ['KeyG'],
 };
 
 export class Controls {
@@ -59,6 +61,7 @@ export class Controls {
     /** Edge-triggered, consumed by the game. */
     this.scanRequested = false;
     this.lightsToggled = false;
+    this.buoyRequested = false;
 
     // Asymmetric rates. Control returns to centre faster than it leaves it,
     // which is what stops a released key leaving the ship drifting into a turn
@@ -158,6 +161,7 @@ export class Controls {
       if (this.pad.wasPressed(PAD.LS)) this.cutEngines = !this.cutEngines;
       if (this.pad.wasPressed(PAD.Y)) { this.lightsOn = !this.lightsOn; this.lightsToggled = true; }
       if (this.pad.wasPressed(PAD.X)) this.scanRequested = true;
+      if (this.pad.wasPressed(PAD.RB)) this.buoyRequested = true;
       if (this.pad.buttons.size) padActive = true;
     }
     if (padActive) this.lastDevice = 'gamepad';
@@ -176,6 +180,7 @@ export class Controls {
     if (this._pressed('cutEngines')) this.cutEngines = !this.cutEngines;
     if (this._pressed('lights')) { this.lightsOn = !this.lightsOn; this.lightsToggled = true; }
     if (this._pressed('scan')) this.scanRequested = true;
+    if (this._pressed('buoy')) this.buoyRequested = true;
 
     return this;
   }
@@ -224,7 +229,8 @@ export class Controls {
 
   /** Consume the edge-triggered flags. */
   consumeEdges() {
-    const out = { scan: this.scanRequested, lights: this.lightsToggled };
+    const out = { scan: this.scanRequested, lights: this.lightsToggled, buoy: this.buoyRequested };
+    this.buoyRequested = false;
     this.scanRequested = false;
     this.lightsToggled = false;
     return out;

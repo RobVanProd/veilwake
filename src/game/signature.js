@@ -931,7 +931,9 @@ export class Signature {
   _sampleMedium(dt, ship) {
     const p = ship.position;
     if (this.medium && this._step % SIG.mediumPeriod === 1) {
-      this._densityTarget = this.medium.densityAt(p.x, p.y, p.z);
+      // Round the ship where the medium can say: at the ship there is only the
+      // hole it has just made.
+      this._densityTarget = this.medium.vapourAround ? this.medium.vapourAround(p.x, p.y, p.z) : this.medium.densityAt(p.x, p.y, p.z);
       this.medium.flowAt(p.x, p.y, p.z, this._flowSample);
       this._turbTarget = this._flowSample.turbulence;
     }

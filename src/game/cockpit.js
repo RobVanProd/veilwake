@@ -1,92 +1,58 @@
 // The cockpit.
 //
-//   import { Cockpit } from './game/cockpit.js';
 //   const cockpit = new Cockpit({ clouds });
-//   cockpit.syncPalette(CLOUD_PALETTE);
-//   scene.add(cockpit.object3D);
-//   cockpit.warmup(renderer, scene, camera);   // before loop.start()
-//   // once per fixed step, after ship.step():
-//   cockpit.update(dt, ship, camera, controls.lightsOn);
+//   cockpit.signature = signature;
+//   clouds.pipeline.overlay.add(cockpit.object3D);
+//   cockpit.warmup(renderer, clouds.pipeline.overlay, camera);
+//   cockpit.update(dt, ship, camera, controls.lightsOn);   // every fixed step
+//   cockpit.state.alarm = 1;                               // whenever it goes wrong
 //
-// It is real geometry in the world, not an overlay. It is drawn into the same
-// linear HDR scene buffer everything else is, composited by the cloud pass, and
-// tone mapped once with the rest of the frame — so it is subject to the same
-// exposure and the same palette, and there is no way for it to drift out of the
-// look the way a DOM or an orthographic-overlay cockpit always eventually does.
+// Real geometry, welded to the ship, drawn into the pipeline's linear HDR frame
+// after the volume. The eye is on a spring and the cabin is not, so under any
+// input the frame swings against the view; that disagreement is the ship's mass
+// and attaching this to the camera instead would delete it.
 //
-// --- why it exists ----------------------------------------------------------
+// --- where the light comes from ---------------------------------------------
 //
-// The world just got very dark. p50 luminance went from 190 to 36 looking into
-// the sun. Darkness on its own does not read as dread; it reads as *empty*,
-// because there is nothing in frame for it to be dark in relation to. A near
-// field fixes that, and this is the only near field the game has. It is also the
-// only thing on screen that states, continuously and without a number, how small
-// the machine is.
+// The cabin never changes shape, so how light gets around inside it is a fact
+// that can be worked out once. tools/bake_cockpit.mjs path-traces it: for each
+// texel, what fraction of each direction of sky arrives straight through the
+// windows, what arrives after bouncing off this paint and that steel, and what
+// each lamp and screen contributes. Every frame, the pipeline measures the light
+// actually around the ship, clouds and lightning and creatures included, and the
+// surface shader multiplies the two. So a Lantern to port lights the port wall,
+// and the port wall lights the roof, and nobody wrote any code about Lanterns.
 //
-// --- the three things it has to do ------------------------------------------
+// The luminaries are too sharp for that and get shadow maps of the cabin; their
+// bounce is folded back into the same baked transport.
 //
-// **Be rigid while the camera is not.** CAMERA_DEFAULTS puts the eye at
-// [0, 0.55, 1.9] in ship space on a spring — positionLag 26, rotationLag 11.
-// This geometry is welded to the ship at the same origin. So under any real
-// input the frame and the eye disagree by a few centimetres and a few degrees,
-// and the frame swings against a world that is not swinging. That disagreement
-// is mass. Attaching the cockpit to the camera instead would delete it, and is
-// the single most common way this feature is built wrong.
-//
-// **Receive the world's light.** Not a scene light — the *world's*. The sun's
-// direction and colour come off the cloud system, and how much of it arrives is
-// CloudSystem.transmittance() along the real ray, so flying into a thunderhead
-// puts the cockpit out. The canopy frame then cuts what is left into bars that
-// sweep across the interior as the ship turns. See materials.js.
-//
-// **Cost nothing.** It is on screen 100% of the time, so its cost is permanent.
-// Two draw calls, under a thousand triangles, no shadow map, no render target,
-// no material variants, and — measured, not assumed — no allocation per frame.
-// It is also a net *saving* on the volumetric: the third of the frame it covers
-// is a third of the frame the cloud march terminates in under two metres.
+// update() allocates nothing.
 
 import * as THREE from 'three';
-import { approach, clamp01 } from '../core/math.js';
-import { buildStructure } from './cockpit/structure.js';
-import { buildInstruments, GAUGE, SIG_BASE } from './cockpit/instruments.js';
-import { surfaceMaterial, instrumentMaterial } from './cockpit/materials.js';
-import { LAYOUT, EYE, wallAt, roofAt, deckAt, clearance } from './cockpit/layout.js';
+import { approach, clamp, clamp01, shortestAngle, smoothstep } from '../core/math.js';
+import { assemble, EMIT, EMITTERS, PIVOT, PART } from './cockpit/model.js';
+import { MATERIALS } from './cockpit/materials.js';
+import { LAYOUT, EYE, OPENINGS, openingUniforms, openingWorld } from './cockpit/layout.js';
+import { GAUGE, SIG_BASE, Recorder } from './cockpit/instruments.js';
+import { detailTexture } from './cockpit/detail.js';
+import { paint } from './cockpit/placards.js';
+import { SAY } from './cockpit/screens.js';
+import { loadTransfer, LAYERS } from './cockpit/transfer.js';
+import { SURF_VERT, SURF_FRAG, GLASS_VERT, GLASS_FRAG, SHADOW_VERT, SHADOW_FRAG, NPART, NLUM, NHOOD, NSIDE, NLAMP, NWAVE } from './cockpit/shaders.js';
 import { CHANNELS, SIG } from './signature.js';
 
-export { GAUGE, LAYOUT };
+export { GAUGE, LAYOUT, EYE };
 
-/**
- * How many luminaries the shell is lit by.
- *
- * Fixed at compile time because the shader's uniform arrays are sized to it and
- * PERFORMANCE_BUDGET §7 forbids a second variant. sky.js defines exactly three
- * and says why there are three; if a fourth is ever added, this and the arrays
- * in materials.js change together and the shader is rebuilt at startup.
- */
-const LUMINARIES = 3;
+const BAKE_URL = new URL('../../assets/cockpit/transfer.bin', import.meta.url);
 
-/**
- * The panel's normalisation of the six signature channels, in CHANNELS order.
- *
- * This mirrors `Signature.exposure()` and deliberately does not call it: that
- * method allocates a fresh object per call by design, and PERFORMANCE_BUDGET §5
- * puts steady-state allocation at zero rather than "few". Every divisor is read
- * from `SIG.exposureRef` rather than copied, so retuning the model retunes the
- * instrument and the two can never disagree about what a full bar means.
- *
- * The order is asserted against CHANNELS at construction, because the columns in
- * the well are addressed as `SIG_BASE + i` and a silent reordering upstream
- * would relabel every bar in the cockpit without changing a line of this file.
- */
+/** The panel's normalisation of the six channels, in CHANNELS order. Mirrors
+ *  Signature.exposure() without its allocation; divisors are read, not copied. */
 function normaliseChannel(i, v) {
   const r = SIG.exposureRef;
   switch (i) {
     case 0: return clamp01((v.acoustic - SIG.hullFloorDb) / r.acoustic);
     case 1: return clamp01(v.thermal / r.thermal);
-    // Lumens span four decades between instrument glow and a scan flash, so a
-    // linear bar would show the nav lights and the search lamp as the same
-    // nothing. Same log form the model uses.
-    case 2: return clamp01(Math.log10(1 + v.photic) / Math.log10(1 + r.photic));
+    case 2: return clamp01(Math.log10(1 + v.photic) / Math.log10(1 + r.photic));   // four decades of lumens
     case 3: return clamp01(v.em / r.em);
     case 4: return clamp01(v.wake / r.wake);
     default: return clamp01(v.relSpeed / r.relSpeed);
@@ -94,514 +60,438 @@ function normaliseChannel(i, v) {
 }
 
 export const COCKPIT_DEFAULTS = {
-  /**
-   * How far along the sun ray line-of-sight is integrated, in metres.
-   *
-   * Not "to the sun". The sun in this game is a direction, not a place, and the
-   * cloud layer is 3.5 km thick — past a couple of kilometres the answer stops
-   * changing and the samples are just cost. Matched to the march's own
-   * shaftRange at high quality so the cockpit dims at the same moment the shafts
-   * outside it do.
-   */
-  sunProbeRange: 2200,
-  sunProbeSteps: 10,
-  /**
-   * Floor under the sun's transmittance.
-   *
-   * Deep inside a cloud the direct term is zero, and a cockpit that goes
-   * absolutely black is not dramatic, it is a bug report. This stands in for the
-   * multiply-scattered light that does still arrive — the same quantity the
-   * march's own multiple-scattering octaves account for outside.
-   */
-  sunFloor: 0.085,
-  /** Overall gain on the world's sun, for the interior only. */
-  sunGain: 1.0,
-  /**
-   * How hard the interior ambient is lifted above the cloud palette's.
-   *
-   * A closed box physically gets *less* sky than open air, so this ought to be
-   * below 1. It is 4.5 because of an interaction that only shows up in a
-   * capture: the palette's ambientTop is [0.028, 0.062, 0.120] and the cockpit's
-   * albedo is around 0.05, which puts an ambient-lit facet at 0.003 linear —
-   * under 5/255 after exposure and ACES, i.e. flat black with no facet edges
-   * visible at all. A shape-less near field is worse than a slightly generous
-   * one, and the lift is spent entirely on making the shell's eight facets
-   * distinguishable from each other in shadow. It is still nearly black.
-   */
-  ambientLift: 4.5,
-  /** Light returning off vapour lit by the ship's own lamps. Part of the price
-   *  of switching them on: the pilot can suddenly see their own hands. */
-  lampBounce: 0.055,
-  /** Instrument brightness. The whole panel's budget, and it is small. */
-  instrumentGain: 0.115,
-  /**
-   * Where the warning light starts to come up, as a fraction of full scale on
-   * the worst single channel.
-   *
-   * 0.55 rather than something tidier because of what the channels actually do
-   * in play: cruising with everything off sits the worst channel around 0.3 to
-   * 0.4 — relSpeed alone does that, and a warning that is on during ordinary
-   * flight is not a warning, it is decoration. Boost or the lamp puts a channel
-   * past 0.7 immediately. So the lamp is dark while the player is being careful
-   * and lit the moment they spend something, which is exactly the relationship
-   * the panel is there to teach.
-   */
+  /** Metres of cloud the luminaries are attenuated through, and samples of it. */
+  sunProbeRange: 2200, sunProbeSteps: 10,
+  /** What still arrives from a luminary through solid cloud: scattered light the ray does not see. */
+  sunFloor: 0.05,
+  /** Luminary irradiance over pi, per unit of its radiance in the march. */
+  sunGain: 0.62,
+  /** Interior exposure relative to the world. A lens set for the sky would
+   *  render the cabin black; an eye would not. This is the difference. */
+  skyGain: 8.0, specGain: 3.2,
+  /** What comes in by the roof and side lights when there is nothing out there
+   *  to speak of: radiance, and the way it leans (up, aft). She is never flown
+   *  in the pitch dark, and a cabin that is a black cut-out is not frightening. */
+  fill: [0.235, 0.325, 0.500], fillUp: 0.10, fillAft: 0.75,
+  /** The eye opens in the dark (pipeline.adapt). This much of that is taken back
+   *  out of the cabin's own light, 1 being all of it, so a lamp's pool is the same
+   *  size in the picture under every sky; eyeRef is the opening it was tuned at. */
+  steady: 1, eyeRef: 0.70,
+  /** Radiance at full power: the glow of a page of text, the rear picture, one
+   *  hood strip, the small lamps, the alarm. The warm ones are the second key
+   *  light of the whole picture and do not change with the weather. */
+  text: [0.030, 0.105, 0.084], picture: 0.9, hood: [76, 36, 10], lamps: [100, 48, 12.6], alarm: [230, 8.0, 3.2],
+  /** The level on the worst single channel past which the ship is easily heard. */
   alertFrom: 0.55,
-  /** How often the medium is sampled, in fixed steps. 12 at 120 Hz is 10 Hz,
-   *  which is far faster than cloud density changes around a moving ship. */
+  /** Mean of the six channels at which the listening set says AUDIBLE, LOUD, EXPOSED. */
+  loudAt: [0.26, 0.36, 0.50],
+  /** The rear picture: the contact must be this far round and this strong to
+   *  take the right display over, and must fall below the second pair to give
+   *  it back. Radians off the nose, 0..1. Then the least time in either state. */
+  aftOn: [1.95, 0.35], aftOff: [1.60, 0.20], aftHold: 2.6,
+  /** How often the medium is sampled, in fixed steps. */
   probeEvery: 12,
 };
 
+/** ShipSystems.scanState, in the order screens.js has the words. */
+const SCANS = ['idle', 'charging', 'pulsing', 'cooldown'];
+
+const V3 = (n) => Array.from({ length: n }, () => new THREE.Vector3());
+
 export class Cockpit {
   /**
-   * @param {object}  opts
-   * @param {import('../render/clouds.js').CloudSystem} opts.clouds
-   *        The world's light. Optional — without it the cockpit falls back to a
-   *        fixed key and stops responding to the medium, which is a legible
-   *        degradation rather than a crash.
+   * @param {object} opts
+   * @param {import('../render/clouds.js').CloudSystem} [opts.clouds] the world's light
    */
   constructor({ clouds = null, signature = null, ...opts } = {}) {
     this.cfg = { ...COCKPIT_DEFAULTS, ...opts };
     this.clouds = clouds;
-    /**
-     * The ship's own emissions, for the signature cluster in the centre well.
-     *
-     * Optional, like `clouds`. Without it the six columns sit at zero and the
-     * rest of the panel is unaffected, which is a legible degradation rather
-     * than a crash — and it means this can be wired in main.js independently of
-     * everything else here.
-     */
+    /** The ship's own emissions. Optional; without it six columns read zero. */
     this.signature = signature;
-
-    // The panel addresses the six columns positionally, as SIG_BASE + i. If the
-    // model ever reorders or renames its channels, every bar in the cockpit
-    // silently relabels itself and nothing else in the game notices. Fail here,
-    // at construction, where it is one line to read rather than a mystery.
+    /** ShipSystems. Optional; the SCAN line and its switch read it. */
+    this.systems = null;
+    /** True while the right display wants the camera on the tail: turn the pipeline's scope on then, and only then. */
+    this.scopeWanted = false;
     const EXPECTED = 'acoustic,thermal,photic,em,wake,relSpeed';
-    if (CHANNELS.join(',') !== EXPECTED) {
-      throw new Error(
-        `cockpit: signature CHANNELS changed to [${CHANNELS}] — the well's ` +
-        `columns are positional and normaliseChannel() must be updated to match`);
-    }
-
-    this.group = new THREE.Group();
-    this.group.name = 'cockpit';
-    // Matrices are written by hand every step from the ship's own transform.
-    this.group.matrixAutoUpdate = true;
-
-    this.surfMat = surfaceMaterial();
-    this.emisMat = instrumentMaterial();
-    this.emisMat.uniforms.uGain.value = this.cfg.instrumentGain;
-
-    this._buildMeshes();
-
-    // --- live state, all preallocated -------------------------------------
-    /** Total light arriving, summed over the luminaries. Written by update();
-     *  initialised here so stats() is callable before the first step. */
-    this.sunVis = 0;
-    this.density = 0;
-    this.gauges = this.emisMat.uniforms.uGauge.value;   // Float32Array(16)
-    this._probe = 0;
+    if (CHANNELS.join(',') !== EXPECTED) throw new Error(`cockpit: signature CHANNELS changed to [${CHANNELS}]; the display's columns are positional`);
 
     /**
-     * Per-luminary transmittance through the medium, smoothed, and its target.
-     *
-     * Two arrays rather than one so the probe can run at 10 Hz while the value
-     * the shader sees moves continuously. A cockpit that steps its brightness at
-     * the probe rate reads as a flickering light rather than as weather.
+     * What is wrong with the ship. Written by the game, read every step.
+     * alarm    0..1  the red bar over the window; the amber lamps go red with it
+     * power    0..1  brownout: screens, dials, lamps
+     * flicker  0..1  stutter on all of the above; tears and rolls the displays
+     * hull     1..0  cracked displays, dead lamps, snow; below 0.35 a box comes adrift
+     * contact  bearing in radians, 0 ahead, positive to starboard, PI astern;
+     *          strength 0..1. The hull trace makes its own mistakes with
+     *          it; well astern and strong, it takes over the right display.
+     * damage   dents and cracks the game has recorded; kept for the caller
      */
-    this.lightVis = new Float32Array(LUMINARIES).fill(1);
-    this._visTarget = new Float32Array(LUMINARIES).fill(1);
-    /** Live intensity per luminary, for stats() and for skipping dead probes. */
-    this._lightUp = new Float32Array(LUMINARIES);
+    this.state = { hull: 1, power: 1, alarm: 0, flicker: 0, contact: { bearing: 0, elevation: 0, strength: 0 }, damage: [] };
 
-    this._invQ = new THREE.Quaternion();
-    this._v = new THREE.Vector3();
-    /** Fallback light direction, used only when there is no CloudSystem. */
-    this._fallbackDir = new THREE.Vector3(0, 0.1, -1).normalize();
+    this.group = new THREE.Group(); this.group.name = 'cockpit';
+    this.model = assemble();
+    this._uniforms();
+    this._meshes();
+    this._shadows();
 
-    this._triangles = this.structure.geometry.index.count / 3
-                    + this.instruments.geometry.index.count / 3;
+    this.sunVis = 0; this.density = 0; this._densTarget = 0; this._probe = 0;
+    this.lightVis = new Float32Array(NLUM).fill(1); this._visTarget = new Float32Array(NLUM).fill(1); this._lightUp = new Float32Array(NLUM);
+    this.gauges = this.u.uGauge.value;
+    this._invQ = new THREE.Quaternion(); this._q = new THREE.Quaternion(); this._v = new THREE.Vector3(); this._m = new THREE.Matrix4(); this._z = new THREE.Vector3(0, 0, 1);
+    this._thr = 0; this._tog = new Float32Array(3).fill(-1); this._sag = 0; this._swing = 0; this._swingV = 0; this._power = 1; this._alarm = 0; this._t = 0; this._cutAt = -99; this._numAt = -1; this._sayAt = -9; this._red = new THREE.Vector3(1, 0.045, 0.016);
+    this._parts();
+
+    /** Resolves when the baked light is in, or has failed to load. The cabin is
+     *  drawable before that with a rough stand-in. */
+    this.baked = null;
+    this.ready = this._load();
   }
 
-  _buildMeshes() {
-    const surf = buildStructure();
-    const emis = buildInstruments();
+  // --- building ---------------------------------------------------------------
 
-    this.structure = new THREE.Mesh(surf.build(), this.surfMat);
-    this.instruments = new THREE.Mesh(emis.build(), this.emisMat);
-
-    for (const m of [this.structure, this.instruments]) {
-      // Always in view by construction, and its bounding sphere overlaps the
-      // near plane, which is exactly the case where a frustum test is both
-      // useless and occasionally wrong.
-      m.frustumCulled = false;
-      // Drawn before everything else so the depth buffer rejects the third of
-      // the frame it covers before any of it is shaded.
-      m.renderOrder = -10;
-      m.matrixAutoUpdate = false;
-      this.group.add(m);
-    }
-    this.structure.updateMatrix();
-    this.instruments.updateMatrix();
+  _uniforms() {
+    const env = this.clouds && this.clouds.pipeline ? this.clouds.pipeline.env : { uEnvMap: { value: null }, uEnvSH: { value: null }, uEnvFromWorld: { value: new THREE.Matrix3() } };
+    const op = openingUniforms(), vec = (a) => new THREE.Vector3(...a);
+    const blank = new THREE.DataArrayTexture(new Uint8Array(4 * LAYERS), 1, 1, LAYERS); blank.needsUpdate = true;
+    this.detail = detailTexture();
+    this.u = {
+      ...env,
+      uTime: { value: 0 }, uPower: { value: 1 }, uFlicker: { value: 0 }, uEye: { value: new THREE.Vector3(...EYE) }, uSkyGain: { value: this.cfg.skyGain }, uSpecGain: { value: this.cfg.specGain }, uFill: { value: V3(4) }, uAdapt: { value: 0.28 }, uSteady: { value: this.cfg.steady }, uEyeRef: { value: this.cfg.eyeRef },
+      uOpO: { value: op.map((o) => vec(o.o)) }, uOpX: { value: op.map((o) => vec(o.x)) }, uOpY: { value: op.map((o) => vec(o.y)) }, uOpZ: { value: op.map((o) => vec(o.z)) },
+      uOpE: { value: op.flatMap((o) => o.e.map(vec)) },
+      uLDir: { value: V3(NLUM) }, uLCol: { value: V3(NLUM) }, uLumSH: { value: V3(4) },
+      uEmit: { value: V3(EMITTERS) }, uEmitP: { value: this._emitterCentres() },
+      uParts: { value: Array.from({ length: NPART }, () => new THREE.Matrix4()) },
+      uMatA: { value: MATERIALS.map((m) => new THREE.Vector4(...m.albedo, m.rough)) }, uMatB: { value: MATERIALS.map((m) => new THREE.Vector4(m.metal, m.kind, m.coat, m.scale)) }, uWet: { value: MATERIALS.map((m) => m.wet) },
+      uLamps: { value: this._lamps() },
+      uXfer: { value: blank }, uXferOn: { value: 0 }, uXferS: { value: new Float32Array(EMITTERS + 2).fill(1) },
+      uDetail: { value: this.detail },
+      uShadow: { value: null }, uShadowZ: { value: null }, uShadowM: { value: Array.from({ length: NLUM }, () => new THREE.Matrix4()) },
+      uAtlas: { value: null }, uScope: { value: null }, uScopeOn: { value: 0 }, uScopeMirror: { value: 1 },
+      // Sixteen gauges: see GAUGE.
+      uGauge: { value: new Float32Array(16) }, uDead: { value: new THREE.Vector4() }, uCrack: { value: new THREE.Vector3() },
+      // Speed, thrust, power as printed, and where the ladders turn amber.
+      uNum: { value: new THREE.Vector4(0, 0, 100, this.cfg.alertFrom) },
+      // Words, by index into screens.js: flight, audio, lamps, scan; then air, and how bad the first two are.
+      uSay: { value: [new THREE.Vector4(SAY.STABLE, SAY.QUIET, SAY.OFF, SAY.SCAN), new THREE.Vector4(SAY.AIR, 0, 0, 0)] },
+      uWave: { value: Array.from({ length: NWAVE / 4 }, () => new THREE.Vector4()) }, uAft: { value: 0 }, uCut: { value: 99 },
+    };
+    this.recorder = new Recorder(16, NWAVE);
+    { const F = this.u.uFill.value, c = this.cfg, k = [3.5449, 2.0467 * c.fillUp, 2.0467 * c.fillAft, 0]; F.forEach((v, i) => v.set(...c.fill).multiplyScalar(k[i])); }
+    const at = new THREE.CanvasTexture(paint(this.cfg.atlasScale || 1)); at.flipY = false; at.colorSpace = THREE.NoColorSpace; at.generateMipmaps = true; at.minFilter = THREE.LinearMipmapLinearFilter; at.anisotropy = 8;
+    this.u.uAtlas.value = this.atlas = at;
   }
 
-  /** The thing to add to the scene. */
+  /** The lamps that make highlights: ends, half width, group. Three hoods, then
+   *  the biggest few of each side, port first. */
+  _lamps() {
+    const L = this.model.kit.lamps, size = (l) => Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1], l.b[2] - l.a[2]) * l.r, out = [];
+    const pick = (list, n) => { list.sort((a, b) => size(b) - size(a)); for (let i = 0; i < n; i++) { const l = list[Math.min(i, list.length - 1)]; out.push(new THREE.Vector4(...l.a, l.r), new THREE.Vector4(...l.b, l.g)); } };
+    for (let g = 0; g < NHOOD; g++) pick(L.filter((l) => l.g === EMIT.HOOD_L + g), 1);
+    pick(L.filter((l) => l.g === EMIT.LAMPS_P), NSIDE); pick(L.filter((l) => l.g === EMIT.LAMPS_S), NSIDE);
+    if (out.length !== NLAMP * 2) throw new Error('cockpit: lamp table is the wrong size');
+    return out;
+  }
+
+  /** Mean position of each emitter group: which way its light comes from, roughly. */
+  _emitterCentres() {
+    const s = V3(EMITTERS), w = new Float32Array(EMITTERS);
+    for (const p of this.model.kit.patches) if (p.emit >= 0) for (let i = 0; i < p.P.length; i += 3) { s[p.emit].x += p.P[i] * p.emitW; s[p.emit].y += p.P[i + 1] * p.emitW; s[p.emit].z += p.P[i + 2] * p.emitW; w[p.emit] += p.emitW; }
+    s.forEach((v, i) => v.multiplyScalar(1 / Math.max(w[i], 1e-6)));
+    return s;
+  }
+
+  _geometry(a) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(a.position, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(a.normal, 4, true));
+    g.setAttribute('tangent', new THREE.BufferAttribute(a.tangent, 4, true));
+    g.setAttribute('uv', new THREE.BufferAttribute(a.uv, 2));
+    g.setAttribute('uv1', new THREE.BufferAttribute(a.uv1, 2, true));
+    g.setAttribute('info', new THREE.BufferAttribute(a.info, 4, false));
+    g.setIndex(new THREE.BufferAttribute(a.index, 1));
+    // Known, fixed, and asked for by three on every frustum test otherwise.
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.6, 1.6), 2.2);
+    return g;
+  }
+
+  _meshes() {
+    const mat = (vertexShader, fragmentShader, o = {}) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms: this.u, toneMapped: false, ...o });
+    const { surf, inst, glass } = this.model;
+    this.surfMat = mat(SURF_VERT, SURF_FRAG); this.instMat = mat(SURF_VERT, SURF_FRAG, { defines: { INST: 1 } });
+    this.glassMat = mat(GLASS_VERT, GLASS_FRAG, { transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
+    this.surf = new THREE.Mesh(this._geometry(surf), this.surfMat);
+    this.inst = new THREE.Mesh(this._geometry(inst), this.instMat);
+    this.glass = new THREE.Mesh(this._geometry(glass), this.glassMat);
+    [this.surf, this.inst, this.glass].forEach((m, i) => { m.frustumCulled = false; m.renderOrder = i; m.matrixAutoUpdate = false; m.updateMatrix(); this.group.add(m); });
+    // The pipeline lays the interior's depth into the world with one override
+    // material, which knows nothing of moving parts: a box that has swung away
+    // would leave a black hole in the sky where it used to hang. They are last in
+    // the index, so that pass stops short of them, and they are drawn over the
+    // cloud like the rest. Glass must not be in it at all, or the volume would
+    // stop at the panes.
+    this.surf.onBeforeRender = (renderer, scene, camera, geometry) => {
+      geometry.drawRange.count = Infinity; this._beforeDraw(renderer, scene, camera);
+      if (scene && scene.overrideMaterial) geometry.drawRange.count = surf.fixed;
+    };
+    this.glass.onBeforeRender = (r, scene, c, geometry) => { geometry.drawRange.count = scene && scene.overrideMaterial ? 0 : Infinity; };
+  }
+
+  _shadows() {
+    const S = this.cfg.shadowSize || 1024;
+    const depth = new THREE.DepthTexture(S * NLUM, S); depth.type = THREE.UnsignedIntType; depth.format = THREE.DepthFormat;
+    depth.minFilter = depth.magFilter = THREE.LinearFilter; depth.compareFunction = THREE.LessEqualCompare;
+    this.shadowRT = new THREE.WebGLRenderTarget(S * NLUM, S, { type: THREE.HalfFloatType, format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true, depthTexture: depth, colorSpace: THREE.NoColorSpace });
+    this.shadowRT.scissorTest = true;
+    this.u.uShadow.value = depth; this.u.uShadowZ.value = this.shadowRT.texture;
+    this._lightVP = new THREE.Matrix4();
+    this.shadowMat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: SHADOW_VERT, fragmentShader: SHADOW_FRAG, side: THREE.DoubleSide, toneMapped: false, uniforms: { uParts: this.u.uParts, uLightVP: { value: this._lightVP } } });
+    this._shadowScene = new THREE.Scene(); const m = new THREE.Mesh(this.surf.geometry, this.shadowMat); m.frustumCulled = false; this._shadowScene.add(m);
+    this._shadowCam = new THREE.Camera();
+    /** Direction each tile was last drawn for, and how far the levers have moved since. */
+    this._drawnDir = V3(NLUM); this._drawnPose = new Float32Array(NLUM).fill(9);
+    this._clear = new THREE.Color(); this._white = new THREE.Color(1, 1, 1); this._size = S;
+    this.shadowDraws = 0;
+  }
+
+  async _load() {
+    try {
+      const { head, data } = await loadTransfer(BAKE_URL);
+      if (head.layout !== this.model.kit.layoutHash()) throw new Error(`cockpit: baked light is for a different cockpit (${head.layout}); run tools/bake_cockpit.mjs`);
+      const t = new THREE.DataArrayTexture(data, head.w, head.h, LAYERS);
+      t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
+      this.u.uXfer.value.dispose(); this.u.uXfer.value = t; this.u.uXferS.value.set(head.scales); this.u.uXferOn.value = 1;
+      this.baked = head;
+    } catch (e) { this.bakeError = e; console.warn(e.message); }
+    return this;
+  }
+
+  /** The thing to add to the pipeline's overlay scene. */
   get object3D() { return this.group; }
 
   /**
-   * One fixed step.
-   *
-   * Call after `ship.step(dt)`. Order against `shipCam.update` does not matter —
-   * the cockpit reads the camera only for a specular highlight, and being one
-   * step stale on that is not observable.
-   *
-   * @param {number} dt
-   * @param {import('./flight.js').Flight} ship
-   * @param {THREE.Camera} camera
-   * @param {boolean|{lightsOn?: boolean}} [state] exterior lights, on or off.
-   *        A bare boolean is preferred at the call site: an object literal here
-   *        is an allocation every fixed step, which is 120 a second against a
-   *        budget of zero (PERFORMANCE_BUDGET §5). The object form is accepted
-   *        so that more ship state can be added later without a signature break,
-   *        but a caller using it should hoist the object.
+   * Put the cabin where the ship is. Again at every draw, and not only from
+   * `update`: things that happen later in a step can move the ship, and being
+   * carried off in a pair of jaws at a hundred metres a second left the cabin a
+   * metre behind the pilot's face, which is the wrong side of the glass.
    */
-  update(dt, ship, camera, state) {
-    const u = this.surfMat.uniforms;
-    const c = this.cfg;
+  seat(ship) { this.group.position.copy(ship.position); this.group.quaternion.copy(ship.orientation); }
 
-    // --- welded to the ship ------------------------------------------------
-    this.group.position.copy(ship.position);
-    this.group.quaternion.copy(ship.orientation);
+  // --- per step -----------------------------------------------------------------
 
-    // Ship space is this group's object space, so every light term below is a
-    // rotation of a world vector into it and nothing more.
+  /**
+   * One fixed step, after ship.step(dt). `lights` is whether the exterior lamps
+   * are on; a bare boolean, so the caller has nothing to allocate.
+   */
+  update(dt, ship, camera, lights) {
+    const u = this.u, c = this.cfg, st = this.state;
+    this._t += dt; u.uTime.value = this._t % 4096;
+    this.seat(ship);
     this._invQ.copy(ship.orientation).invert();
 
-    this._v.set(0, 1, 0).applyQuaternion(this._invQ);
-    u.uUpLocal.value.copy(this._v);
-
-    if (camera) {
-      this._v.copy(camera.position).sub(ship.position).applyQuaternion(this._invQ);
-      u.uEyeLocal.value.copy(this._v);
-    }
-
-    const sky = this.clouds && this.clouds.sky;
-    const lights = sky && sky.lights;
-
-    // --- the medium, sampled slowly ---------------------------------------
-    // These are CPU queries into the cloud field. None of them changes fast
-    // relative to a ship crossing it, and all are smoothed on arrival rather
-    // than stepped, so the interior brightens and dims continuously instead of
-    // ticking at the probe rate.
-    //
-    // Probed before the uniforms are written, not after. Writing first and
-    // probing second costs a step of lag on every light term for nothing, and
-    // more to the point it makes the order load-bearing without saying so.
-    if (this.clouds && (this._probe-- <= 0)) {
+    const sky = this.clouds && this.clouds.sky, L3 = sky && sky.lights;
+    if (this.clouds && this._probe-- <= 0) {
       this._probe = c.probeEvery;
       const p = ship.position, R = c.sunProbeRange;
-      for (let i = 0; i < LUMINARIES; i++) {
-        const L = lights && lights[i];
-        // A luminary that is below the horizon contributes nothing, and probing
-        // a kilometre of cloud to discover that is the most expensive way to
-        // multiply by zero. The ember is down for two thirds of its cycle, so
-        // this is a third of the probe cost saved most of the time.
+      for (let i = 0; i < NLUM; i++) {
+        const L = L3 && L3[i];
         if (!L || L.intensity <= 0) { this._visTarget[i] = 0; continue; }
         const s = L.dir;
-        this._visTarget[i] = c.sunFloor + (1 - c.sunFloor) * this.clouds.transmittance(
-          p.x, p.y, p.z, p.x + s.x * R, p.y + s.y * R, p.z + s.z * R, c.sunProbeSteps);
+        this._visTarget[i] = c.sunFloor + (1 - c.sunFloor) * this.clouds.transmittance(p.x, p.y, p.z, p.x + s.x * R, p.y + s.y * R, p.z + s.z * R, c.sunProbeSteps);
       }
-      this._densTarget = clamp01(this.clouds.densityAt(p.x, p.y, p.z, 0) * 2.2);
-
-      // Ambient follows the sky the luminaries compose, so a shadowed facet is
-      // lit by what is actually up there. Written on the probe rather than every
-      // step: it is a slow quantity and this is four vector writes at 10 Hz.
-      if (sky) {
-        const k = c.ambientLift;
-        u.uAmbTop.value.copy(sky.ambientTop).multiplyScalar(k);
-        u.uAmbBottom.value.copy(sky.ambientBottom).multiplyScalar(k);
-      }
+      // Past the hole she makes: at the hull it is always clear air.
+      this._densTarget = clamp01((this.clouds.vapourAround ? this.clouds.vapourAround(p.x, p.y, p.z) : this.clouds.densityAt(p.x, p.y, p.z, 0)) * 1.25);
     }
-    for (let i = 0; i < LUMINARIES; i++) {
+    this.density = approach(this.density, this._densTarget, 1.8, dt);
+
+    // --- luminaries, and their share of the bounce
+    let lit = 0; const sh = u.uLumSH.value; for (let k = 0; k < 4; k++) sh[k].set(0, 0, 0);
+    for (let i = 0; i < NLUM; i++) {
       this.lightVis[i] = approach(this.lightVis[i], this._visTarget[i], 2.5, dt);
+      const L = L3 && L3[i], d = u.uLDir.value[i], k = u.uLCol.value[i];
+      if (!L) { k.set(0, 0, 0); this._lightUp[i] = 0; continue; }
+      this._lightUp[i] = L.intensity; lit += L.intensity * this.lightVis[i];
+      d.copy(L.dir).applyQuaternion(this._invQ); k.copy(L.color).multiplyScalar(L.intensity * c.sunGain * this.lightVis[i]);
+      // A directional source of irradiance pi E, as radiance coefficients.
+      const g = Math.PI / c.skyGain;
+      sh[0].addScaledVector(k, 0.282095 * g); sh[1].addScaledVector(k, 0.488603 * d.y * g); sh[2].addScaledVector(k, 0.488603 * d.z * g); sh[3].addScaledVector(k, 0.488603 * d.x * g);
     }
-    this.density = approach(this.density, this._densTarget ?? 0, 1.8, dt);
-
-    // --- the luminaries ----------------------------------------------------
-    //
-    // Read live, every step, from the same `sky.lights` that the volumetric
-    // march and main.js's DirectionalLights read. Nothing is cached and nothing
-    // is a constant: when the ember rises, the inside of this ship turns the
-    // colour of it on the same frame the clouds do, and when it sets the
-    // interior goes back to being lit by the veil and the drown alone.
-    //
-    // Direction is rotated into ship space here rather than in the shader
-    // because the canopy shadow is expressed in ship space — three rotations a
-    // frame on the CPU against a per-pixel matrix multiply on the GPU.
-    let lit = 0;
-    for (let i = 0; i < LUMINARIES; i++) {
-      const L = lights && lights[i];
-      if (L) {
-        u.uLightDir.value[i].copy(L.dir).applyQuaternion(this._invQ);
-        u.uLightColor.value[i].copy(L.color).multiplyScalar(L.intensity * c.sunGain);
-        this._lightUp[i] = L.intensity;
-      } else if (i === 0) {
-        // No CloudSystem: one dim, fixed key so the shape is still readable.
-        u.uLightDir.value[i].copy(this._fallbackDir).applyQuaternion(this._invQ);
-        u.uLightColor.value[i].set(1.0, 1.1, 1.2);
-        this._lightUp[i] = 1;
-      } else {
-        u.uLightColor.value[i].set(0, 0, 0);
-        this._lightUp[i] = 0;
-      }
-      u.uLightVis.value[i] = this.lightVis[i];
-      lit += this._lightUp[i] * this.lightVis[i];
-    }
-
-    /**
-     * One scalar for "how much light is getting in", for the diagnostic line and
-     * for the vapour bounce below. Not a uniform — the shader has the three
-     * separately and mixing them into one would be throwing away the only thing
-     * that makes three luminaries worth having.
-     */
     this.sunVis = lit;
 
-    // --- light coming back off the vapour ahead ----------------------------
-    // The lamp is the loudest thing the player can do on the photic channel, and
-    // this is the half of that cost they can see from where they sit: switch the
-    // lights on in thick cloud and the inside of the cockpit lifts.
-    const lamp = (state === true || (state !== null && typeof state === 'object' && state.lightsOn)) ? 1 : 0;
-    const b = c.lampBounce * lamp * (0.22 + 2.4 * this.density) + 0.0045 * this.sunVis;
-    u.uBounce.value.set(b, b * 0.985, b * 0.94);
+    // --- the ship's own state
+    const lamp = lights === true || (lights && lights.lightsOn) ? 1 : 0, hull = clamp01(st.hull);
+    this._power = approach(this._power, clamp01(st.power), st.power < this._power ? 9 : 2.2, dt); this._alarm = approach(this._alarm, clamp01(st.alarm), 7, dt);
+    const t = this._t, fl = clamp01(st.flicker), stutter = 1 - fl * (((Math.sin(t * 91.7) * 43758.5453) % 1 + 1) % 1 > 0.5 ? 0.75 : 0.1);
+    const sag = this._power * this._power * (0.985 + 0.015 * Math.sin(t * 7.1)) * stutter;
+    // One lamp turning behind red glass: a swell, not a square wave.
+    const turn = 0.5 + 0.5 * Math.sin(t * 5.4), pulse = this._alarm * (0.32 + 0.68 * turn * turn * turn);
+    u.uPower.value = this._power * (0.985 + 0.015 * Math.sin(t * 7.1)); u.uFlicker.value = fl;
 
-    // --- instruments -------------------------------------------------------
+    // --- gauges
     const g = this.gauges;
-    const t = ship;
-    g[GAUGE.AIRSPEED] = clamp01(Math.abs(t.airspeed) / 210);
-    g[GAUGE.ENERGY] = clamp01(t.energy / 100);
-    g[GAUGE.THROTTLE] = clamp01(t.throttleSmoothed);
-    g[GAUGE.MEDIUM] = this.density;
-    g[GAUGE.TURBULENCE] = clamp01(t.turbulenceLevel);
-    // Lamps. Approached rather than set, so none of them can snap — an
-    // instrument that switches instantly reads as a UI event, and beats 3 to 5
-    // of the emotional sequence die the moment a warning is a UI event.
-    g[GAUGE.STALL] = approach(g[GAUGE.STALL], t.stalled ? 1 : 0, 6.0, dt);
-    g[GAUGE.LAMPS] = approach(g[GAUGE.LAMPS], lamp, 7.0, dt);
-    g[GAUGE.BOOST] = approach(g[GAUGE.BOOST], clamp01(t.boostSmoothed), 5.0, dt);
-
-    // --- the signature cluster ---------------------------------------------
-    //
-    // Six channels, total exposure, and the worst channel as a warning light.
-    // Read straight off the live model, normalised the way the model normalises
-    // itself, and approached rather than assigned for the same reason the lamps
-    // are: a bar that steps reads as a UI event, and the moment a warning is a
-    // UI event the player is looking at software instead of at a machine.
-    //
-    // The rates are not uniform, and that is the point. The channels move at 4,
-    // fast enough that cutting the engine is visibly answered inside a quarter
-    // of a second — the feedback loop the whole hiding mechanic is learned
-    // through. Exposure moves at 2.5, so the summary lags its own parts and the
-    // player sees the cause before the consequence. The warning light rises at
-    // 5 and is deliberately not smoothed on the way down by the same amount:
-    // see below.
+    g[GAUGE.AIRSPEED] = clamp01(Math.abs(ship.airspeed) / 210); g[GAUGE.ENERGY] = clamp01(ship.energy / 100); g[GAUGE.THROTTLE] = clamp01(ship.throttleSmoothed);
+    g[GAUGE.MEDIUM] = this.density; g[GAUGE.TURBULENCE] = approach(g[GAUGE.TURBULENCE], clamp01(ship.turbulenceLevel) * (0.88 + 0.12 * Math.sin(t * 31)), 9, dt);
+    g[GAUGE.STALL] = approach(g[GAUGE.STALL], ship.stalled ? 1 : 0, 6, dt); g[GAUGE.LAMPS] = approach(g[GAUGE.LAMPS], lamp, 7, dt); g[GAUGE.BOOST] = approach(g[GAUGE.BOOST], clamp01(ship.boostSmoothed), 5, dt);
     if (this.signature) {
-      const v = this.signature.values();
-      let worst = 0, sum = 0;
-      for (let i = 0; i < CHANNELS.length; i++) {
-        const x = normaliseChannel(i, v);
-        sum += x;
-        if (x > worst) worst = x;
-        g[SIG_BASE + i] = approach(g[SIG_BASE + i], x, 4.0, dt);
-      }
-      g[GAUGE.EXPOSURE] = approach(g[GAUGE.EXPOSURE], sum / CHANNELS.length, 2.5, dt);
-
-      // The warning light leads on the way up and lags on the way down.
-      //
-      // A light that fades out as fast as it came on lets the player stop paying
-      // for a mistake the instant they stop making it, which teaches that the
-      // emission is the danger. It is not — the emission is already gone; what
-      // is still out there is whatever heard it. Holding the lamp up after the
-      // spike is the only honest thing this panel can say about that, and it
-      // costs one asymmetric rate.
-      const alertTarget = clamp01((worst - c.alertFrom) / (1 - c.alertFrom));
-      const rising = alertTarget > g[GAUGE.ALERT];
-      g[GAUGE.ALERT] = approach(g[GAUGE.ALERT], alertTarget, rising ? 5.0 : 0.7, dt);
+      const v = this.signature.values(); let worst = 0, sum = 0;
+      for (let i = 0; i < 6; i++) { const x = normaliseChannel(i, v); sum += x; if (x > worst) worst = x; g[SIG_BASE + i] = approach(g[SIG_BASE + i], x, 4, dt); }
+      g[GAUGE.EXPOSURE] = approach(g[GAUGE.EXPOSURE], sum / 6, 2.5, dt);
+      // Quick up, slow down: the noise is over, but whatever heard it is not.
+      const a = clamp01((worst - c.alertFrom) / (1 - c.alertFrom)); g[GAUGE.ALERT] = approach(g[GAUGE.ALERT], a, a > g[GAUGE.ALERT] ? 5 : 0.7, dt);
     }
+    this.recorder.update(dt, st.contact, this._power, hull, 0.55 * g[GAUGE.TURBULENCE] + 0.30 * g[GAUGE.THROTTLE] + 0.35 * g[GAUGE.BOOST]);
+    { const w = this.recorder.wave, W = u.uWave.value; for (let i = 0; i < W.length; i++) W[i].fromArray(w, i * 4); }
+    const worn = 1 - hull; u.uDead.value.set(hull < 0.55 ? 1 : 0, hull < 0.7 ? 1 : 0, clamp01(worn * 1.2 - 0.3), clamp01(worn - 0.35) * 0.4);
+    // The right display goes first: it is the one that hangs over the edge of the desk.
+    u.uCrack.value.set(smoothstep(0.52, 0.30, hull), smoothstep(0.26, 0.10, hull), smoothstep(0.74, 0.50, hull));
+    this._aft(st, t); this._words(ship, st, hull, lamp, t);
 
+    // --- what each lamp is putting into the room
+    const E = u.uEmit.value, red = this._alarm;
+    E[EMIT.SCREENS].set(c.text[0], c.text[1], c.text[2]).multiplyScalar(sag);
+    if (u.uAft.value) E[EMIT.SCREEN_R].setScalar(c.picture * sag); else E[EMIT.SCREEN_R].set(c.text[0], c.text[1], c.text[2]).multiplyScalar(sag);
+    E[EMIT.ALARM].set(c.alarm[0], c.alarm[1], c.alarm[2]).multiplyScalar(pulse);
+    // Lamps die one at a time as she comes apart, and not quietly.
+    this._strip(E[EMIT.HOOD_L], c.hood, sag * this._dying(hull, 0.42, 1), red, pulse); this._strip(E[EMIT.HOOD_C], c.hood, sag * this._dying(hull, 0.16, 2), red, pulse); this._strip(E[EMIT.HOOD_R], c.hood, sag * this._dying(hull, 0.62, 3), red, pulse);
+    this._strip(E[EMIT.LAMPS_P], c.lamps, sag * this._dying(hull, 0.24, 4), red, pulse); this._strip(E[EMIT.LAMPS_S], c.lamps, sag * (0.35 + 0.65 * this._dying(hull, 0.34, 5)), red, pulse);
+
+    this._move(dt, ship, hull, lamp);
     return this;
   }
 
-  /**
-   * Seed the ambient from a static palette.
-   *
-   * Kept for the call in main.js and for a cockpit built without a CloudSystem,
-   * but it is no longer how the interior gets its light: `update()` takes the
-   * ambient live from `clouds.sky`, which recomposes it from whichever
-   * luminaries are currently up. This only decides what the first frame looks
-   * like before the first probe lands, and what a cockpit with no world at all
-   * falls back to.
-   *
-   * The palette's `sun` is deliberately ignored. There is no sun — see sky.js —
-   * and reading one here is how the interior ended up lit by a single fixed key
-   * while the world outside it had three moving ones.
-   */
-  syncPalette(palette) {
-    if (!palette) return this;
-    const u = this.surfMat.uniforms;
-    const at = palette.ambientTop, ab = palette.ambientBottom;
-    const k = this.cfg.ambientLift;
-    if (at) u.uAmbTop.value.set(at[0] * k, at[1] * k, at[2] * k);
-    if (ab) u.uAmbBottom.value.set(ab[0] * k, ab[1] * k, ab[2] * k);
-    return this;
+  /** 1 with the hull sound, a stutter just above `at`, 0 below it. */
+  _dying(hull, at, k) {
+    if (hull > at + 0.10) return 1;
+    if (hull <= at) return 0;
+    const n = Math.sin(Math.floor(this._t * 13) * 78.233 + k * 12.9898) * 43758.5453; return n - Math.floor(n) > 0.45 ? 1 : 0.08;
+  }
+  /** Amber, going to pulsing red with the alarm. */
+  _strip(e, amber, level, red, pulse) {
+    const k = red * 0.92, r = this._red, m = amber[0] * (0.25 + 1.1 * (red > 0.01 ? pulse / red : 0));
+    e.set(amber[0] * (1 - k) + r.x * m * k, amber[1] * (1 - k) + r.y * m * k, amber[2] * (1 - k) + r.z * m * k).multiplyScalar(level);
   }
 
+  /** Whether the right display has cut to the camera on the tail. It does this
+   *  by itself, when something is well behind the beam and near enough to matter. */
+  _aft(st, t) {
+    const c = this.cfg, k = st.contact, off = k ? Math.abs(shortestAngle(0, k.bearing)) : 0, near = k ? k.strength : 0, held = t - this._cutAt, live = this._power > 0.35;
+    if (!this.scopeWanted) { if (live && held > c.aftHold && off > c.aftOn[0] && near > c.aftOn[1]) { this.scopeWanted = true; this._cutAt = t; } }
+    else if (!live || (held > c.aftHold && (off < c.aftOff[0] || near < c.aftOff[1]))) { this.scopeWanted = false; this._cutAt = t; }
+    this.u.uAft.value = this.scopeWanted ? 1 : 0; this.u.uCut.value = this.scopeWanted ? t - this._cutAt : 99;
+  }
+
+  /** The words and numbers. Ten times a second: faster is unreadable. */
+  _words(ship, st, hull, lamp, t) {
+    if (t - this._numAt < 0.1 && t >= this._numAt) return;
+    this._numAt = t;
+    const g = this.gauges, n = this.u.uNum.value, a = this.u.uSay.value[0], b = this.u.uSay.value[1];
+    n.x = Math.min(999, Math.round(Math.abs(ship.airspeed))); n.y = Math.round(g[GAUGE.THROTTLE] * 100); n.z = Math.round(g[GAUGE.ENERGY] * 100);
+    a.z = lamp ? SAY.ON : SAY.OFF; a.w = SAY.SCAN + SCANS.indexOf(this._scan());
+    const d = g[GAUGE.MEDIUM]; b.x = SAY.AIR + (d < 0.04 ? 0 : d < 0.16 ? 1 : d < 0.38 ? 2 : d < 0.68 ? 3 : 4);
+    // The worst thing that is true; something worse replaces it at once,
+    // something better has to wait a second.
+    let say = SAY.STABLE, bad = 0;
+    if (g[GAUGE.TURBULENCE] > 0.45) { say = SAY.TURBULENCE; bad = 1; }
+    if (g[GAUGE.ENERGY] < 0.18) { say = SAY.LOW; bad = 1; }
+    if (hull < 0.75) { say = SAY.DAMAGE; bad = 1; }
+    if (g[GAUGE.STALL] > 0.5) { say = SAY.STALL; bad = 2; }
+    if (hull < 0.35) { say = SAY.CRITICAL; bad = 2; }
+    if (say > a.x || (say < a.x && t - this._sayAt > 1)) { a.x = say; b.y = bad; }
+    if (say === a.x) this._sayAt = t;
+    // All six channels together, not the worst: her navigation lights alone are
+    // two thirds of LIGHT, and a set that said LOUD in level flight would say nothing.
+    const w = this.cfg.loudAt, x = g[GAUGE.EXPOSURE], was = a.y - SAY.QUIET; let l = 0;
+    for (let i = 0; i < 3; i++) if (x > w[i] - (was > i ? 0.015 : 0)) l = i + 1;
+    a.y = SAY.QUIET + l; b.z = l < 2 ? 0 : l - 1;
+  }
+  _scan() { const s = this.systems ? this.systems.scanState : this.state.scan; return SCANS.includes(s) ? s : 'idle'; }
+
+  /** The lever, the three switches, and anything that has come adrift. */
+  _move(dt, ship, hull, lamp) {
+    this._thr = approach(this._thr, clamp01(ship.throttleSmoothed), 12, dt);
+    const T = this._tog; T[0] = approach(T[0], lamp ? 1 : -1, 26, dt); T[1] = approach(T[1], this._scan() === 'idle' ? -1 : 1, 26, dt); T[2] = approach(T[2], ship.boostSmoothed > 0.3 ? 1 : -1, 26, dt);
+    // The louvred box: a stiff, badly damped pendulum on one good bolt.
+    const want = smoothstep(0.38, 0.24, hull); this._sag = approach(this._sag, want, 3.5, dt);
+    if (want > 0) { const push = ship.angularVelocity ? ship.angularVelocity.z * 1.6 : 0; this._swingV += (-this._swing * 42 - this._swingV * 1.1 - push) * dt; this._swing = clamp(this._swing + this._swingV * dt, -0.14, 0.14); }
+    this._parts();
+  }
+  _parts() {
+    const P = this.u.uParts.value, l = PIVOT.lever, h = PIVOT.loose;
+    this._turn(P[PART.LEVER], l.o, l.axis, -l.throw * (this._thr * 2 - 1), 0);
+    for (let i = 0; i < 3; i++) this._turn(P[PART.TOGGLE_LAMPS + i], PIVOT.toggles[i].o, PIVOT.toggles[i].axis, -PIVOT.toggles[i].throw * this._tog[i], 0);
+    this._turn(P[PART.LOOSE], h.o, h.axis, this._sag * (0.30 + this._swing), 0);
+  }
+  _turn(m, o, axis, angle, slide) {
+    this._v.set(axis[0], axis[1], axis[2]); m.makeRotationAxis(this._v, angle);
+    const e = m.elements;
+    e[12] = o[0] - (e[0] * o[0] + e[4] * o[1] + e[8] * o[2]) + axis[0] * slide; e[13] = o[1] - (e[1] * o[0] + e[5] * o[1] + e[9] * o[2]) + axis[1] * slide; e[14] = o[2] - (e[2] * o[0] + e[6] * o[1] + e[10] * o[2]) + axis[2] * slide;
+  }
+
+  // --- per draw -------------------------------------------------------------------
+
+  /** Runs inside the pipeline's draw: the eye, the monitor's picture, the shadows. */
+  _beforeDraw(renderer, scene, camera) {
+    const u = this.u;
+    this._v.setFromMatrixPosition(camera.matrixWorld).sub(this.group.position); this._q.copy(this.group.quaternion).invert(); u.uEye.value.copy(this._v).applyQuaternion(this._q);
+    const s = this.scopeWanted && this.clouds && this.clouds.pipeline ? this.clouds.pipeline.scopeTexture : null; u.uScope.value = s; u.uScopeOn.value = s ? 1 : 0;
+    if (this.clouds && this.clouds.pipeline) u.uAdapt.value = this.clouds.pipeline.adapt;
+    this._drawShadows(renderer);
+  }
+
+  _drawShadows(renderer) {
+    const pose = this._thr * 0.5 + (this._tog[0] + this._tog[1] + this._tog[2]) * 0.05 + this._sag; let done = 0;
+    for (let i = 0; i < NLUM && done < 2; i++) {
+      const k = this.u.uLCol.value[i], up = Math.max(k.x, k.y, k.z); if (up < 0.004) continue;
+      const d = this.u.uLDir.value[i], moved = 1 - d.dot(this._drawnDir[i]);
+      // Redraw for a tenth of a degree on the brightest, half a degree on the rest.
+      if (moved < (i === 0 ? 1.5e-6 : 4e-5) && Math.abs(pose - this._drawnPose[i]) < 0.02) continue;
+      this._drawnDir[i].copy(d); this._drawnPose[i] = pose; this._shadowTile(renderer, i, d); done++;
+    }
+  }
+
+  _shadowTile(renderer, i, d) {
+    const S = this._size, H = 1.42, D = 1.9, cx = 0, cy = 0.60, cz = 1.25;
+    // Basis with z toward the light. Any perpendicular pair will do.
+    let ax = d.z, ay = 0, az = -d.x; let l = Math.hypot(ax, az); if (l < 0.02) { ax = 1; az = 0; l = 1; } ax /= l; az /= l;
+    const bx = d.y * az - d.z * ay, by = d.z * ax - d.x * az, bz = d.x * ay - d.y * ax;
+    this._lightVP.set(ax / H, ay / H, az / H, -(ax * cx + ay * cy + az * cz) / H, bx / H, by / H, bz / H, -(bx * cx + by * cy + bz * cz) / H,
+      -d.x / D, -d.y / D, -d.z / D, (d.x * cx + d.y * cy + d.z * cz) / D, 0, 0, 0, 1);
+    this.u.uShadowM.value[i].set(0.5 / NLUM, 0, 0, (i + 0.5) / NLUM, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(this._lightVP);
+    const rt = this.shadowRT, prev = renderer.getRenderTarget(), ac = renderer.autoClear, al = renderer.getClearAlpha(); renderer.getClearColor(this._clear);
+    rt.viewport.set(i * S, 0, S, S); rt.scissor.set(i * S, 0, S, S);
+    renderer.setRenderTarget(rt); renderer.setClearColor(this._white, 1); renderer.autoClear = true;
+    this.shadowMat.uniformsNeedUpdate = true; renderer.render(this._shadowScene, this._shadowCam);
+    renderer.setRenderTarget(prev); renderer.setClearColor(this._clear, al); renderer.autoClear = ac; this.shadowDraws++;
+  }
+
+  // --- housekeeping -----------------------------------------------------------------
+
+  /** Kept for callers: the interior reads the sky live and has no palette. */
+  syncPalette() { return this; }
+
   /**
-   * Compile up front.
-   *
-   * PERFORMANCE_BUDGET §7 makes zero post-startup shader compiles a hard rule,
-   * and a cockpit added to the scene but not warmed compiles on the first frame
-   * it is visible. Call after adding to the scene and before `loop.start()`.
-   *
-   * **Pass the real scene.** The first version compiled against `this.group`,
-   * which looks like it should work and does not: three's program cache key
-   * includes the light counts of the render state it was built for, whatever the
-   * material actually uses. Compiling against a bare Group therefore produced
-   * two programs keyed for zero lights, the draw inside a scene holding a
-   * directional and a hemisphere light missed them, and the count went 3 -> 5 on
-   * warm-up and 5 -> 7 on the first draw: two compiles still landing during
-   * play, plus two dead programs. Measured, not reasoned about.
-   *
-   * @param {THREE.WebGLRenderer} renderer
-   * @param {THREE.Scene} scene the scene this cockpit was added to
-   * @param {THREE.Camera} camera
+   * Compile up front. The scene must be the one this is drawn in and a target
+   * must be bound, because three keys programs on both.
    */
   warmup(renderer, scene, camera) {
-    // And the render target has to match too, for the same reason: three keys a
-    // program partly on tone mapping and output colour space, and both of those
-    // are read from whether a render target is bound. The cockpit is drawn into
-    // the cloud system's linear HDR scene buffer, never to the canvas, so a
-    // compile done with no target bound produces programs the real draw misses —
-    // measured, 3 compiled at warm-up and 2 more still landing on frame one.
-    //
-    // sceneRT does not exist until the cloud system has sized its targets, which
-    // happens inside the first renderFrame. Called before that, this warms what
-    // it can and the remaining two compile on frame one, which is startup rather
-    // than play; called after one frame has been drawn, it warms everything.
-    const target = this.clouds && this.clouds.sceneRT ? this.clouds.sceneRT : null;
     const prev = renderer.getRenderTarget();
-    try {
-      if (target) renderer.setRenderTarget(target);
-      renderer.compile(scene || this.group, camera);
-    } catch (_) { /* the first frame will do it */ } finally {
-      renderer.setRenderTarget(prev);
-    }
+    try { renderer.setRenderTarget(this.shadowRT); renderer.compile(scene || this.group, camera); renderer.compile(this._shadowScene, this._shadowCam); renderer.initTexture(this.detail); renderer.initTexture(this.atlas); } catch (_) { /* the first frame will do it */ } finally { renderer.setRenderTarget(prev); }
     return this;
   }
 
-  /** Rebuild the geometry after editing layout.js. Iteration only; the shadow
-   *  is baked into the shader, so this rebuilds the material too. */
-  rebuild() {
-    for (const m of [this.structure, this.instruments]) {
-      this.group.remove(m);
-      m.geometry.dispose();
-    }
-    this.surfMat.dispose();
-    this.emisMat.dispose();
-    this.surfMat = surfaceMaterial();
-    this.emisMat = instrumentMaterial();
-    this.emisMat.uniforms.uGain.value = this.cfg.instrumentGain;
-    this.gauges = this.emisMat.uniforms.uGauge.value;
-    this._buildMeshes();
-    return this;
-  }
-
-  /** What it costs, for the diagnostic line. */
   stats() {
+    const m = this.model;
     return {
-      drawCalls: 2,
-      triangles: this._triangles,
-      /** Total light arriving, summed over the luminaries. Not a fraction. */
-      sunVis: +this.sunVis.toFixed(3),
-      /** Per-luminary transmittance, in sky.js order: veil, ember, drown. */
-      lightVis: Array.from(this.lightVis).map((v) => +v.toFixed(3)),
-      lightUp: Array.from(this._lightUp).map((v) => +v.toFixed(3)),
-      density: +this.density.toFixed(3),
-      /**
-       * The seal, as one pair of numbers. `backing` is the closest the backing
-       * shell comes to the design eye and it must stay above `camera.near`
-       * (0.5) by more than the camera's worst excursion, or the near plane cuts
-       * a hole in the cockpit. See LAYOUT.hullThickness.
-       */
-      clearance: clearance(EYE),
-      signature: !!this.signature,
-      eye: EYE,
-      /** Area of the canopy aperture as a fraction of the frame, base FOV, 16:9.
-       *  The aperture only — see openFraction(). */
-      apertureOpen: openFraction(),
-      /**
-       * What the cockpit actually covers, aperture plus pods plus rail plus
-       * coaming, as a fraction of the frame.
-       *
-       * Re-measured after the backing shell and the detail geometry went in, by
-       * classifying a 100x56 grid of pixels with a raycast that models the near
-       * plane and comparing against a render with the cockpit hidden. Two
-       * independent methods, same answer. The previous figure here was 0.48 and
-       * came from counting pixels on the old mesh at the mood test's two
-       * reference poses; it is 0.459 now because the aperture is unchanged and
-       * the grid is finer, not because anything opened up.
-       */
-      coverageMeasured: 0.459,
+      drawCalls: 3, triangles: m.surf.triangles + m.inst.triangles + m.glass.triangles, vertices: m.surf.vertices + m.inst.vertices + m.glass.vertices,
+      atlas: [m.atlas.w, m.atlas.h], charts: m.kit.patches.length, baked: this.baked ? this.baked.hash : null, shadowDraws: this.shadowDraws,
+      sunVis: +this.sunVis.toFixed(3), lightVis: Array.from(this.lightVis).map((v) => +v.toFixed(3)), density: +this.density.toFixed(3), signature: !!this.signature, systems: !!this.systems, aft: this.scopeWanted, eye: EYE,
     };
   }
 
   dispose() {
-    for (const m of [this.structure, this.instruments]) m.geometry.dispose();
-    this.surfMat.dispose();
-    this.emisMat.dispose();
-    this.group.clear();
+    for (const m of [this.surf, this.inst, this.glass]) { m.geometry.dispose(); m.material.dispose(); }
+    this.shadowMat.dispose(); this.shadowRT.depthTexture.dispose(); this.shadowRT.dispose(); this.detail.dispose(); this.atlas.dispose(); this.u.uXfer.value.dispose(); this.group.clear();
   }
 }
 
-/**
- * How much of the frame is clear of the canopy aperture, at the base FOV, 16:9.
- *
- * "It must not occlude so much that flying becomes unpleasant" is a requirement,
- * and a requirement with no number attached is a preference — so this exists to
- * be checked against a capture rather than to replace one.
- *
- * It computes the actual octagon's area by shoelace, which the first version did
- * not: it multiplied the horizontal opening by the average vertical opening, as
- * though the aperture were a rectangle, and reported 0.729 for a frame that was
- * measured — against a bare render, pixel for pixel — to be covering 53%. The
- * chamfered corners were a quarter of the image that no arithmetic anywhere
- * accounted for. Treat this as the aperture only: it does not include the
- * instrument pods, the coaming rail, or the halo the cloud composite's
- * depth-aware filter leaves along the silhouette, which between them are worth
- * roughly another eight points. `stats().coverageMeasured` in the report is the
- * number that counted pixels.
- */
-export function openFraction() {
-  const TAN_Y = 0.6009, TAN_X = TAN_Y * 16 / 9;
-  const cx = LAYOUT.cornerX, cy = LAYOUT.cornerY;
-  let best = 1;
-  // Scan: the profile is curved, so the tightest cross-section in screen terms
-  // is not guaranteed to be at either end.
-  for (let d = 0.40; d <= LAYOUT.mouth + 1e-6; d += 0.02) {
-    const sx = Math.min(1, wallAt(d) / (TAN_X * d));
-    const st = Math.min(1, roofAt(d) / (TAN_Y * d));
-    const sb = Math.min(1, deckAt(d) / (TAN_Y * d));
-    const p = [
-      [sx, st * cy], [sx * cx, st], [-sx * cx, st], [-sx, st * cy],
-      [-sx, -sb * cy], [-sx * cx, -sb], [sx * cx, -sb], [sx, -sb * cy],
-    ];
-    let area2 = 0;
-    for (let i = 0; i < 8; i++) {
-      const a = p[i], b = p[(i + 1) & 7];
-      area2 += a[0] * b[1] - b[0] * a[1];
-    }
-    // Frame area in these normalised coordinates is 2 x 2.
-    best = Math.min(best, Math.abs(area2) / 2 / 4);
-  }
-  return +best.toFixed(3);
-}
+export { openingWorld };

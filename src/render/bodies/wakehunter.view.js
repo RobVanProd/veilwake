@@ -1,1526 +1,370 @@
-// The Wake Hunter's body.
+// The Wake Hunter's body. Contract 10.3.
 //
-//   import { WakeHunterView } from './render/bodies/wakehunter.view.js';
 //   views.register('WakeHunter', (c, o) => new WakeHunterView(c, o));
 //
-// One view per member. The pack is three to seven of these and nothing here
-// knows about the others except through `creature.packIndex`, which is enough:
-// the simulation already spreads them across its 600 m front, and what this file
-// has to add is that they do not *move* identically. See `_phase`.
+// Fifty-five metres and mostly speed. A lance of a skull with the teeth outside
+// it, a bladed body, and down each side a row of paddles that beat one after
+// another so that something is always running along it from the back to the
+// front. It has no eyes. It has two long feelers, and it holds them in the air
+// you flew through.
 //
-// --- what this body is for ---------------------------------------------------
+// There are always several, and what has to read at six hundred metres is not
+// one of them but that they turn together. So the beat is shared, passed down
+// the pack a fraction late from each to the next; they bank, which shows the
+// whole wet flank at once; and at speed the vapour comes off their wing tips in
+// lines that stay on the path they took.
 //
-// §10.3 is the only fast creature and the only one that hunts in numbers, and
-// the whole avoidance vocabulary — turbulence erases, cross-flow separates, fly
-// under your heat — is worthless to a player who has not first understood that
-// running is what wrote the trail. So the single thing this shape has to say,
-// from the first glimpse and at any distance, is **several small things moving
-// quickly and together**. Not one mass, not slow. Everything below is in service
-// of that sentence:
+// `creature.position` is the shoulder, thirteen metres behind the point of the
+// jaw. The body follows the head round corners.
 //
-//   * a lean blade of a body, 6.7 : 1 and laterally compressed, so the flank
-//     silhouette is tall and the head-on silhouette is nearly nothing — you see
-//     them when they turn across you, which is when they are hunting;
-//   * a travelling body wave whose beat frequency is derived from the animal's
-//     own speed, so `UNAWARE` at 12 m/s idles and `COMMITTED` at 120 m/s thrashes
-//     and the state ladder is legible without a single explicit state check;
-//   * a lunate caudal fin a quarter of the body long, because a forked tail is
-//     the most universally readable "this thing is fast" in nature;
-//   * a bank into turns, which the simulation does not have and does not need —
-//     see `_roll`;
-//   * and the vapour tell, below, which is the part §10.3 actually promises.
-//
-// --- the tell ----------------------------------------------------------------
-//
-// §10.3: they raise `u` to about 0.6 within 200 m, "**visible in the vapour
-// before they are**". The simulation publishes `turbulenceAt()` and says plainly
-// that nothing consumes it yet, and the medium is not this file's to write. So
-// the tell here is rendered rather than simulated — but it is rendered as a
-// *modulation of the medium*, not as objects hanging in it, and the difference
-// is the whole of this section.
-//
-// It is driven by speed, which is the honest coupling — speed is what writes the
-// trail in §3.3 and speed is what stirs the air — so a drifting pack has almost
-// no tell and a committed one arrives inside a disturbance the player can see
-// first. That is §10.3's escalation table's last row, "turbulence arriving
-// before they do", drawn instead of described.
-//
-// --- why the obvious mechanism cannot work -----------------------------------
-//
-// The first two attempts at this drew additive ribbons, and both were wrong in
-// the same way. The measurement that settles it, from `evidence/whA_*` — the
-// same frame captured with the tell forced on and forced off, differenced:
-//
-//   background      range   worst pixel, tell off -> on        delta
-//   lit cloud       150 m   (179,208,214) -> (  8, 13, 21)     -186
-//   lit cloud       400 m   (169,200,206) -> ( 11, 17, 26)     -174
-//   lit cloud       700 m   (166,198,204) -> (  9, 14, 22)     -174
-//   dark sky        150 m   (  6, 13, 25) -> ( 87,111,141)      +98
-//   dark sky        400 m   ( 10, 19, 35) -> ( 66, 86,113)      +67
-//
-// The tell was a hole on cloud and a lamp on sky, at every range a pack is
-// fought at, and the *reason* is structural rather than a matter of tuning.
-//
-// `COMPOSITE_FRAG` resolves every pixel as `bg * cloud.a + cloud.rgb`, where
-// `bg` is the scene buffer only when the depth buffer says something is there —
-// `if (myDist > 9.0e5) bg = vw_sky(rd)` throws the scene colour away otherwise.
-// So a mesh in this scene has exactly two options and no third:
-//
-//   * write no depth, and be **deleted**. The composite never samples `uScene`
-//     for it and the march runs past it to the far plane. Measured at seven
-//     times the intended opacity it showed nothing at all.
-//   * write depth, and **replace** everything beyond it. The march stops at the
-//     mesh, so `cloud.rgb` no longer contains the cloud behind it, and that
-//     pixel becomes the mesh's own colour and nothing else.
-//
-// A constant colour in the second case is a constant *substitution* into a
-// background that ranges from 0.005 to about 1.0 in linear light — two hundred
-// to one. There is no constant that is not a hole at one end and a lamp at the
-// other. The previous pass answered the review by fading the streaks out beyond
-// 500 m, which removed them from the capture being argued about and left them
-// intact across 150-500 m, where the numbers above were taken.
-//
-// --- what this draws instead --------------------------------------------------
-//
-// The trap in the paragraph above is the word "beyond". A depth-writing fragment
-// has to state what is behind it *at the depth it claims to be at* — and nothing
-// says the sleeve has to claim to be where it is.
-//
-// So it does not. **Every fragment of the tell writes the depth at which the
-// cloud march was going to stop anyway** — where its ray leaves the layer, or
-// the far plane if it never does — instead of the sleeve's real distance. That
-// one decision is the whole design, and it buys four things at once:
-//
-//   * the march is not stopped at the animal, so `cloud.rgb` and `cloud.a` still
-//     contain the whole column of vapour the player was looking at. The
-//     background is delivered by the compositor, exactly, with no reconstruction
-//     error at all — which is the failure every earlier attempt died of;
-//   * the composite still reads the scene buffer for those pixels, because the
-//     depth is inside the frustum, so the fragment can add to what is there;
-//   * the tell loses the depth test against every solid thing in the scene, so
-//     it can never cover the animal, a pack member, or the ship. The whole class
-//     of "it deleted what was behind it" is gone rather than bounded;
-//   * and the composite multiplies the scene buffer by `cloud.a` — the
-//     transmittance of the entire column — so a disturbance drawn this way is
-//     *automatically* buried by cloud in front of it, in exactly the proportion
-//     the medium says it should be.
-//
-// What the fragment writes is the value that makes the composite land on
-// `B * (1 + s)`, where `B` is the background and `s` is a signed turbulence
-// field — vapour piled up in some places and scoured thin in others. Working
-// `bg * cloud.a + cloud.rgb` backwards through the aerial mix gives
-//
-//     scene = (sky(rd) + s * B / cloud.a - haze * aer) / (1 - aer)
-//
-// and the only quantity in it this file has to go and find is `B / cloud.a`,
-// which comes from `clouds.cloudRT`. That ratio scales the *perturbation* and
-// nothing else: an error in it makes the stirring slightly too strong or too
-// weak. It cannot make a hole, because the hole would have to come from the
-// background term, and the background term never passes through this file.
-//
-// Multiplicative is the other half of the point. The disturbance is a fraction
-// *of the medium that is actually there*, so against a lit mass it is a visible
-// stirring and against empty sky it is nothing — 30% of 0.005 is invisible, and
-// no amount of it will ever be a lamp. The sign flip that made this "the worst
-// thing in the deliverable" is gone by construction rather than by tuning.
-//
-// Two costs, stated rather than hidden:
-//
-//   * **`cloudRT` is one frame old.** During the scene pass the march has not
-//     run yet, so what is there is the previous frame's. It is re-projected
-//     through `compositeUniforms.uCamFwd/Right/Up/TanHalf` — the very basis that
-//     produced that buffer — which makes the correction exact for camera
-//     rotation and leaves only translation parallax, about 1.5 px per frame at
-//     cruise against cloud a couple of kilometres out. It only ever mis-scales
-//     the perturbation, so a stale frame is a slightly wrong amount of stirring
-//     rather than a wrong picture.
-//   * **A ray that never leaves the layer cannot be given its true stop.**
-//     `uMaxDist` is 24 km and the camera's far plane is 12, so anything within
-//     about eight degrees of level, seen from inside the deck, has to settle for
-//     the far plane and loses the tail of its column beyond it. That is the only
-//     residual left, it is confined to a horizontal band, and it is measured
-//     rather than assumed: `evidence/whD_*` is the same frame captured with the
-//     stirring forced to zero and the discard removed, which makes a correct
-//     sleeve invisible and any error in the mechanism the whole of what is left.
-//
-// --- where this actually stands ----------------------------------------------
-//
-// The defect is fixed and the feature is not finished. Both halves of that are
-// measured, and the second half is not hedging.
-//
-// **Fixed.** Against dark sky the tell now changes *nothing* — 0 pixels at 150,
-// 300, 400, 700 and 1200 m, against +98, +73, +67 and +50 before. Against lit
-// cloud the mean change over the sleeve is about 1.3 levels with localised
-// maxima around 50, against a flat -174 to -186 across the whole footprint at
-// every range before. There are no dashes, no capsules and no hard ends, because
-// there is no discrete geometry left to have ends. The sign flip cannot come
-// back: the background never passes through this file, and the disturbance is a
-// multiplier on it.
-//
-// **Not finished.** The disturbance is too faint to read. With the stirring
-// forced to zero the sleeve still changes the frame by a mean of 1.0 level —
-// that is the mechanism's own residual — and at the shipped amplitude the signal
-// is only about twice that. Two things are eating it, both outside this file:
-//
-//   * `camera.far` is 12 km and `uMaxDist` is 24, so a ray that is still inside
-//     the cloud layer at the far plane cannot be given the depth the march would
-//     have stopped at. Those fragments now decline to draw rather than deleting
-//     the column beyond — which is why the tell is absent for views within about
-//     eight degrees of level, and a pack flies at your altitude. Making the two
-//     numbers meet removes the whole restriction.
-//   * everything written here lands *behind* the cloud column and is multiplied
-//     by its transmittance, measured at 0.002 to 0.08. Most of the amplitude is
-//     spent before it reaches the pixel, and the only way to spend less is to
-//     truncate the march nearer, which is what put the hole there in the first
-//     place.
-//
-// The honest fix is still for the disturbance to be density in the volume rather
-// than light behind it, and it still belongs to `clouds.js`: a handful of
-// spheres in the field with a turbulence weight, fed from the `turbulenceAt()`
-// the simulation already publishes and nothing consumes. Everything above is
-// what a view file can reach, and it is not enough.
-//
-// --- what this file is not allowed to do -------------------------------------
-//
-// It never writes to `this.creature`. Every number below is read from the
-// simulation — `speed`, `heading`, `pitch`, `state`, `trailExcess`, `packIndex`,
-// `bodyLength` — or derived from the contract. If the body and the AI ever
-// disagree about what a Wake Hunter is doing, this file is the one that is wrong.
+// Read, never written: `position`, `heading`, `pitch`, `speed`, `state`,
+// `attention`, `trailExcess`, `chirping`, `packIndex`; and `strike`, which is
+// optional and means 0 when absent.
 
 import * as THREE from 'three';
-import { CreatureView, fleshMaterial, glowMaterial } from '../creatures.js';
-import { clamp, clamp01, lerp } from '../../core/math.js';
+import { CreatureView } from '../creatures.js';
+import { clamp, clamp01, lerp, smoothstep, approach, shortestAngle, TAU } from '../../core/math.js';
+import { BodyLighting, LocalLight, skinMaterial, trackPixels, PIXEL_GLSL } from './skin.js';
+import { Spine, Wake, SPINE_GLSL } from './spine.js';
+import { Mesh, curve } from './forms.js';
+import { noise3, fbm3, hash2 } from './detail.js';
 
-const TAU = Math.PI * 2;
+/** The animal, and the length of air behind it the shader can still draw in. */
+const BODY = 55, REACH = 165;
+/** From the point of the jaw: the hinge, and what the simulation steers. */
+const HINGE = 10.5, SHOULDER = 13;
+const NODES = 40;
+const PADDLES = 13;
 
-/**
- * Everything the shape is, in one block, in the same spirit as `WAKE_HUNTER`.
- *
- * Values that come from the contract or from the simulation's own constants are
- * marked; the rest say what they were derived from and what breaks if changed.
- */
-export const WAKE_HUNTER_VIEW = {
-  /**
-   * Body radius at the shoulders, as a fraction of body length.
-   *
-   * 0.075 gives an 8.2 m tall, 4.8 m wide animal on the contract's 55 m — a
-   * 6.7 : 1 blade. Fatter than about 0.10 and it stops reading as fast; thinner
-   * than about 0.05 and it disappears at the ranges these are usually seen at,
-   * which are kilometres.
-   */
-  radiusFrac: 0.075,
+const KIND = { HULL: 0, JAW: 1, PADDLE: 2, CREST: 3, TAIL: 4, FEELER: 5, VAPOUR: 6 };
 
-  /**
-   * Body-wave beat: one tail cycle per this many body lengths travelled.
-   *
-   * Real carangiform swimmers hold a stride of roughly 0.7 body lengths per
-   * beat across their whole speed range, and holding it here is what makes the
-   * speed ladder legible: `speedMps` runs 12 → 120 m/s, so this maps directly to
-   * 0.31 Hz when drifting and 3.1 Hz when committed, a factor of ten in visible
-   * urgency with no state machine in this file at all. A fixed frequency instead
-   * would make a drifting pack look like a hunting one.
-   */
-  strideBodies: 0.7,
-  /** Floor, so an idling animal still looks alive rather than dead-still. */
-  minBeatHz: 0.22,
+// ---------------------------------------------------------------------------
+// Shape. Stations here are metres from the point of the jaw.
+// ---------------------------------------------------------------------------
 
-  /**
-   * Lateral amplitude at the tail tip, as a fraction of body length, at speed.
-   *
-   * 0.055 each way is 0.11 L peak-to-peak, which is what a real fish does. Much
-   * more and the animal reads as an eel — slow, sinuous, the wrong creature.
-   */
-  tailAmpFrac: 0.055,
+const WIDE = curve([[8.6, 0.1], [9.4, 0.75], [10.8, 1.45], [13, 1.75], [16, 1.35], [20, 1.45], [28, 1.35], [38, 0.95], [47, 0.52], [55, 0.10]]);
+const TALL = curve([[8.6, 0.1], [9.4, 0.75], [10.8, 1.55], [13, 2.05], [16, 1.95], [21, 2.70], [29, 2.45], [38, 1.65], [47, 0.85], [55, 0.12]]);
+const JAW_W = curve([[0, 0.10], [1.2, 0.36], [4, 0.58], [7, 0.92], [10.5, 1.42], [12.5, 1.1]]);
+const JAW_H = curve([[0, 0.12], [1.2, 0.36], [4, 0.62], [7, 0.98], [10.5, 1.55], [12.5, 0.6]]);
+/** Where a paddle is rooted, metres back, and how long it is. */
+const paddleAt = (k) => 17.5 + 29.5 * (k / (PADDLES - 1));
+const PADDLE = curve([[17.5, 4.6], [22, 6.8], [29, 6.9], [38, 5.2], [47, 2.8]]);
 
-  /**
-   * Waves along the body at any instant. Just over one, which is the carangiform
-   * signature: the head stays nearly still and the wave grows aft. Below ~0.6 the
-   * whole body slews side to side and looks like it is being dragged.
-   */
-  waveCount: 1.15,
+export function buildWakeHunter(q = 1) {
+  const m = new Mesh(REACH), N = (n, least = 3) => Math.max(least, Math.round(n * q));
 
-  /**
-   * Bank into a turn, radians per rad/s of yaw rate.
-   *
-   * The simulation deliberately has no roll — `creatures.js` says so — and it is
-   * right not to: rolling is not a behaviour, it is what a fast body does when it
-   * turns. At the contract's 1.09 rad/s maximum turn rate this gives 0.60 rad,
-   * about 35°, which is a hard bank and reads instantly at any distance. Without
-   * it a turning hunter looks like it is sliding sideways on rails, and turning
-   * is nearly all a pack does.
-   */
-  bankPerYawRate: 0.55,
-  maxBank: 0.7,
-  /** Seconds for the bank to catch up. Instant banking looks like a glitch. */
-  bankLagSec: 0.28,
-
-  /**
-   * How far the body bends into a turn, in body lengths per rad/s.
-   *
-   * Separate from the bank because they are separate things: the bank is the
-   * whole animal rotating, this is the spine curving. Together they are what
-   * makes a carve read as a carve.
-   */
-  bendPerYawRate: 3.2,
-
-  /** Pectoral blade length and where it is rooted, in body lengths. */
-  finLenFrac: 0.20,
-  /** Caudal lobe height, each lobe, in body lengths. 0.13 → a 0.26 L span. */
-  caudalFrac: 0.13,
-  /** Sensory filaments at the head, in body lengths. */
-  barbelFrac: 0.22,
-
-  // --- the tell ------------------------------------------------------------
-
-  /**
-   * How far the sleeve of disturbed vapour reaches ahead of and behind the
-   * nose, in body lengths, and how fat it gets.
-   *
-   * §10.3's turbulence field is 200 m in radius. 1.9 L ahead is 105 m, so the
-   * disturbance genuinely arrives before the animal at roughly the scale the
-   * contract states, and it sits inside the field rather than pretending to be
-   * all of it. Reaching much further ahead than this stops reading as this
-   * animal's wake and starts reading as weather that happens to be there.
-   *
-   * 0.52 L of radius makes the sleeve about one body length across. That is the
-   * largest it can be for the reason in the header: whatever it covers, it
-   * replaces, and the only thing it is entitled to replace is medium.
-   */
-  tellAheadBodies: 1.9,
-  tellBehindBodies: 2.6,
-  tellRadiusBodies: 0.52,
-
-  /**
-   * Speeds between which the tell fades up, m/s.
-   *
-   * Straight off `WAKE_HUNTER.speedMps`: 25 is above the ALERT speed of 30's
-   * lower neighbour and below SEARCHING's 55, and 120 is COMMITTED exactly. So a
-   * drifting pack disturbs nothing, a searching one shimmers, and the one that
-   * has your trail arrives inside a visible mess. If these ever stop matching
-   * that ladder the tell stops being a readout of anything.
-   */
-  tellSpeedRange: [25, 120],
-
-  /**
-   * How hard the medium is stirred, as a fraction of whatever brightness is
-   * already there, at the committed speed.
-   *
-   * There is no distance fade and there must not be one. The previous pass had
-   * `tellFadeRangeM: [500, 1400]`, which existed to hide a hole that got worse
-   * with range; a fraction of the background is *already* range-correct, because
-   * the background it is a fraction of has been through the same aerial
-   * perspective as everything else in the frame. Falloff now happens because the
-   * sleeve subtends fewer pixels, which is the only reason anything else in this
-   * game gets smaller.
-   *
-   * 1.0 means the medium can be doubled or scoured away entirely, which sounds
-   * violent and is not: almost all of it is spent on the way out. The stirring
-   * is written behind the whole cloud column and the composite multiplies it by
-   * that column's transmittance, which measures 0.002 to 0.08 through anything
-   * worth looking at, so what survives at the pixel is a small fraction of this
-   * number. Measured against the same frame with the stirring forced to zero,
-   * the mean change over the sleeve runs 1.0 level at an amplitude of 0 (that is
-   * the mechanism's own residual), 1.5 at 0.3, and 2.3 at 1.0.
-   *
-   * It is set where the signal is about twice the residual rather than where the
-   * picture is right, because at present the picture is not right — see the
-   * bottom of the header. Raising it further is safe (the residual does not move
-   * with it) and buys progressively less.
-   */
-  tellAmplitude: 1.0,
-
-  /**
-   * Size of the turbulent features, in body lengths: across the flight axis and
-   * along it.
-   *
-   * Anisotropic on purpose, and by a factor of four. Shear stretches structure
-   * along the flow, so features half a body length across and two body lengths
-   * long read as something being dragged through the air. Isotropic noise at the
-   * same scale reads as static.
-   *
-   * The lateral figure is also load-bearing for the reconstruction: filaments
-   * have to be thin enough that a clean cloud-buffer tap exists within
-   * `TELL_TAP_TEXELS` of every fragment, or the tell starts sampling its own
-   * shadow and darkens back into the hole this rewrite exists to remove.
-   */
-  tellFeatureBodies: [0.50, 2.0],
-
-  /**
-   * Eyespot diameter in body lengths, and how bright.
-   *
-   * 0.026 L is 1.4 m — three pixels at 300 m, nothing at all beyond about a
-   * kilometre, and the reason it exists is that a pack should be hard to *count*.
-   * Pinpricks that appear and vanish as heads turn are what makes five of
-   * something read as an unknown number of something.
-   *
-   * This is the one self-lit thing on the animal and it is deliberately below
-   * the level the signature system would model: §10.3 gives the Wake Hunter no
-   * photic emission, so anything brighter than a wet eye catching a luminary
-   * would be the render telling the player something the simulation does not
-   * believe. Same argument `creatures.js` makes for `FLESH.rim`.
-   *
-   * Both numbers came down after the first capture: at 1.4 m and 0.42 the
-   * eyespot was the brightest thing in the frame and, being a quad, it read as a
-   * literal white square stuck to the head. `evidence/wh_b_hero`. At 0.9 m and a
-   * sixth of that brightness it is a glint that vanishes as the head turns,
-   * which is the job.
-   */
-  eyeFrac: 0.016,
-  eyeOpacity: [0.03, 0.09],
-};
-
-// --- mesh resolution ---------------------------------------------------------
-//
-// These are small on purpose. A 55 m animal at the ranges §10.3 works at — the
-// pack sweeps a 600 m front and is usually a kilometre or more away — subtends a
-// few dozen pixels, and seven of them must not cost more than a rounding error
-// against PERFORMANCE_BUDGET's 400k triangles.
-
-const RINGS = 17;          // spine samples, head (s=0) to tail tip (s=1)
-const RADIAL = 8;          // around the body; the crest below hides the facets
-const FIN_RING = 3;        // pectoral root, s = 0.1875 — the shoulder
-const BARBEL_RING = 1;     // filament root, s = 0.0625 — the head
-const TAIL_RING = RINGS - 1;
-const BARBELS = 6;
-const BARBEL_STATIONS = 5;
-/**
- * The tell's carrier: a closed spindle around the flight axis.
- *
- * The geometry does nothing except deliver fragments over the region the
- * disturbance occupies and give each one an object-space coordinate. Nothing is
- * animated here and no vertex is ever rewritten — the churn lives entirely in
- * `uScroll`, which is one float per frame instead of the 560 vertices per animal
- * per frame the ribbons cost.
- *
- * 20 x 14 is 560 triangles, and it is that coarse because the silhouette is
- * never seen: `rimFade` in the shader takes the strength to zero where the
- * surface turns edge-on, so the visible boundary of the sleeve is a fade rather
- * than an outline and the facets are inside the part that has already faded out.
- * That is the same reason there is no `alphaTest` any more — the shape ends by
- * ceasing to perturb, not by an edge.
- */
-const TELL_STATIONS = 20;
-const TELL_RADIAL = 14;
-
-/**
- * Spacing of the nine taps that read `B / cloud.a`, in half-res cloud texels.
- *
- * One, because that is the spacing `COMPOSITE_FRAG` reconstructs the cloud at,
- * and this kernel exists to be the same kernel. See the comment at the taps.
- *
- * A plain weighted mean, not a rank filter. An earlier pass took the brightest
- * of a spiral to reject taps the tell had truncated the frame before, and that
- * was wrong twice over: a truncated tap is darker than a clean one against cloud
- * but *brighter* against sky, because cutting the march short leaves the
- * transmittance high and the sky term unattenuated, so the rejection inverted
- * exactly when the background did. And any rank filter over a neighbourhood
- * dilates: at a cloud edge it measured 155 where the truth was 21. Neither
- * failure can happen now, because the depth claim means nothing here is
- * truncated relative to what the composite is using.
- */
-const TELL_TAP_TEXELS = 1.0;
-
-/**
- * Ceiling on `1 / cloud.a` — how far the stirring may be pre-amplified.
- *
- * The perturbation is written *behind* the whole column, so it has to be
- * pre-divided by the column's transmittance for the composite to multiply it
- * back out, and that divide is the one genuinely fragile thing in the shader:
- * an error of a few percent in a transmittance of 0.002 is an error of a few
- * hundred percent in the light that comes back.
- *
- * 60 puts the knee at a transmittance of 0.017. Measured over the band the
- * sleeve occupies, the median column reads 0.079 against a lit mass and 0.26
- * against open sky, so a normal frame is delivered at full strength and what
- * tails off is the inside of solid weather.
- *
- * The ceiling is set by stability, not by taste, and it was measured by panning
- * the camera a degree between the frame the cloud buffer came from and the frame
- * being drawn — which is what a brisk look-around actually does to the
- * reprojection. Peak error against a still frame: 0.7 levels at a gain of 20,
- * 1.3 at 60, 4.3 at 200, and 37 by a thousand, where a tap that disagrees with
- * the composite about whether it is inside a cloud stops being a small error and
- * starts being a flare. 60 is inside the flat part of that curve.
- */
-const TELL_MAX_GAIN = 60.0;
-
-/**
- * Body profile, half-height and half-width at each ring as a fraction of the
- * shoulder radius. Two separate curves rather than one radius because the
- * lateral compression *is* the design: tall from the flank, a sliver head-on.
- */
-// The first pass ran 0.05 → 0.46 → 0.78 over the first three rings and produced
-// a billfish: a long elegant taper to a point, which is a beautiful animal and
-// entirely the wrong one. §10.3's hunter is blunt and front-heavy — the mass is
-// in the head, because the head is the part that arrives. `evidence/wh_b_hero`
-// is the marlin; the numbers below are what replaced it.
-const PROFILE_H = [
-  0.22, 0.62, 0.88, 1.00, 1.00, 0.95, 0.88, 0.79, 0.69,
-  0.59, 0.49, 0.40, 0.31, 0.23, 0.16, 0.11, 0.06,
-];
-const PROFILE_W = [
-  0.16, 0.42, 0.55, 0.59, 0.58, 0.55, 0.51, 0.46, 0.40,
-  0.34, 0.28, 0.22, 0.17, 0.12, 0.08, 0.05, 0.03,
-];
-/**
- * Dorsal crest, added to the single topmost vertex of each ring.
- *
- * One vertex rather than a separate fin mesh: it costs nothing, it survives to
- * the furthest LOD because it is part of the body geometry, and a raised ridge
- * over the front half is what stops the flank silhouette reading as a cigar.
- */
-const PROFILE_CREST = [
-  0.00, 0.06, 0.28, 0.60, 0.88, 1.00, 0.94, 0.79, 0.62,
-  0.46, 0.32, 0.20, 0.11, 0.05, 0.02, 0.00, 0.00,
-];
-const CREST_SCALE = 0.62;   // × shoulder radius, at the peak
-
-/**
- * The body material, shared by every Wake Hunter on screen.
- *
- * Shared and therefore never disposed per-view — see `dispose()`. Roughness is
- * lower than `FLESH.roughness` (0.94) because this is the one animal in the
- * roster that moves fast enough for a sliding highlight to carry information: at
- * 0.86 an edge catches a luminary as it turns, and that flash *is* the speed cue
- * at ranges where the body wave is sub-pixel. Any lower and it starts to look
- * wet and mineral rather than like an animal.
- */
-let BODY_MATERIAL = null;
-function bodyMaterial() {
-  if (!BODY_MATERIAL) {
-    BODY_MATERIAL = fleshMaterial({
-      roughness: 0.86,
-      side: THREE.DoubleSide,   // the fins are single-sided blades
-    });
+  // --- body: plates, each one over the next ---------------------------------
+  {
+    const nu = N(116), nv = N(24) & ~1, from = m.count, hh = new Float32Array((nu + 1) * (nv + 1));
+    m.sheet({ nu, nv, wrap: true, uAt: (t) => lerp(8.6, BODY, Math.pow(t, 1.1)) / BODY, vert(u, v, o, i, j) {
+      const d = u * BODY, a = v * TAU, x = Math.sin(a), y = Math.cos(a), R = Math.min(WIDE(d), TALL(d));
+      const seg = (d - 14) / 1.72, f = seg - Math.floor(seg), on = smoothstep(13, 16, d) * smoothstep(54, 46, d);
+      let h = on * (0.20 * f - 0.24 * Math.exp(-Math.pow(f / 0.10, 2))) * Math.min(1, R / 0.9);
+      // Flanks fallen in; the plates are carried on ribs.
+      h -= 0.26 * on * Math.pow(Math.abs(x), 3) * Math.min(1, R);
+      h += 0.42 * Math.exp(-Math.pow(a > Math.PI ? (a - TAU) / 0.20 : a / 0.20, 2)) * on * (0.5 + 0.5 * f);
+      h += 0.30 * fbm3(d * 0.35, x * 1.4, y * 1.4, 611, 3) * Math.min(1, R);
+      const gill = d > 13 && d < 17.5 ? Math.exp(-Math.pow(((d - 13.6) % 0.95 - 0.45) / 0.16, 2)) * smoothstep(0.55, 0.85, Math.abs(x)) : 0; h -= gill * 0.42;
+      hh[i * (nv + 1) + j] = h; if (j === 0) hh[i * (nv + 1) + nv] = h;
+      o.p = [x * Math.max(0.03, WIDE(d) + h * 0.8), y * Math.max(0.03, TALL(d) + h), 0]; o.s = d / REACH; o.kind = KIND.HULL; o.u = u; o.v = v;
+      const maw = smoothstep(10.6, 9.6, d);
+      o.skin = [(1 - 0.45 * on * Math.exp(-Math.pow(f / 0.13, 2))) * lerp(1, 0.35, maw), 0.1, Math.max(maw, gill), 0.85 * smoothstep(16.5, 12.5, d) * (1 - maw)];
+      o.tone = [clamp01(0.5 + 0.9 * fbm3(d * 0.2, x, y, 617, 3)), 0, 0.6, on * f];
+    } });
+    m.occlude(from, nv, nu, hh, { reach: 2, gain: 1.4 });
   }
-  return BODY_MATERIAL;
-}
 
-/** Deterministic per-member jitter. Not `Math.random`: a replay must repeat. */
-function memberHash(i) {
-  const x = Math.sin((i + 1) * 12.9898) * 43758.5453;
-  return x - Math.floor(x);
+  // --- jaws: closed solids, hinged ------------------------------------------
+  const jaw = (up) => {
+    const L0 = up > 0 ? 0 : -0.55;                               // the lower one is longer
+    m.sheet({ nu: N(26), nv: N(18) & ~1, wrap: true, flip: up < 0, vert(u, v, o) {
+      const d = lerp(L0, 12.5, u), w = JAW_W(Math.max(0, d)), t = JAW_H(Math.max(0, d)) * (up > 0 ? 1 : 0.72), a = v * TAU, x = Math.sin(a), y = Math.cos(a);
+      // Outside is bone. Inside is a trough with a ridged roof.
+      const outer = y > 0, tip = Math.pow(clamp01((d - L0) / 0.8), 0.6);
+      const ridge = 0.05 * Math.sin(d * 9) * (outer ? 0 : 1), pit = outer ? 0.13 * Math.exp(-Math.pow((((d * 1.15) % 1) - 0.5) / 0.16, 2)) * Math.exp(-Math.pow((y - 0.42) / 0.2, 2)) * smoothstep(1, 2.5, d) : 0;
+      const yy = outer ? y * t - pit : -y * -0.34 * t * (1 - x * x * 0.2) * -1 + ridge;
+      o.p = [x * w * tip * (1 - pit), up * (outer ? yy : 0.34 * t * -y * smoothstep(0, 1.5, d) + ridge) * tip, 0];
+      o.s = d / REACH; o.kind = KIND.JAW; o.u = u; o.v = v; o.aux[0] = up; o.aux[1] = 0;
+      o.skin = [outer ? 1 - 2.5 * pit : 0.55 - 0.3 * u, 0, outer ? 0 : 1, outer ? 1 : 0]; o.tone = [clamp01(0.5 + fbm3(d * 0.5, x, y, 631, 3)), 0, 0.4, 0];
+    } });
+    // Needles. They do not fit inside and never did.
+    if (q > 0.3) for (const sg of [1, -1]) for (let k = 0; k < 21; k++) {
+      const r1 = hash2(k, sg + 2, up > 0 ? 641 : 642), r2 = hash2(k, sg + 5, up > 0 ? 643 : 644);
+      if (r2 < 0.07 || (q < 0.7 && k % 2)) continue;
+      const d = L0 + 0.35 + (k + (up > 0 ? 0 : 0.5) + 0.35 * (r1 - 0.5)) * 0.44, front = Math.exp(-Math.pow((d - 1.7) / 1.5, 2));
+      const len = (0.62 + 1.9 * front * (0.5 + 0.7 * r1) + 0.55 * r1) * (r2 > 0.9 ? 0.45 : 1), wid = 0.055 + 0.035 * len;
+      const w = JAW_W(Math.max(0, d)) * Math.pow(clamp01((d - L0) / 0.8), 0.6), out = lerp(0.34, 0.14, front) + 0.2 * (r2 - 0.5);
+      m.sheet({ nu: N(4, 2), nv: 4, wrap: true, flip: up * sg < 0, vert(t, v, o) {
+        const a = v * TAU, r = wid * Math.pow(1 - t, 0.75), b = 0.30 * len * t * t;
+        o.p = [sg * (w * 0.93 + out * len * Math.sin(t * 1.7) * 0.7 + Math.cos(a) * r), -up * (len * t - 0.12), 0]; o.aux[0] = up; o.aux[1] = Math.sin(a) * r - b; o.aux[2] = t;
+        o.s = d / REACH; o.kind = KIND.JAW; o.u = 0.5; o.v = v; o.skin = [0.45 + 0.55 * smoothstep(0, 0.3, t), 0.3 * t, 1 - smoothstep(0.03, 0.15, t), 1]; o.tone = [0, 1, r1, 0];
+      } });
+    }
+  };
+  jaw(1); jaw(-1);
+
+  // --- paddles, and the pair at the front that are wings --------------------
+  const blade = (id, sg, d, len, chord, nu, nv, wing) => m.sheet({ nu, nv, flip: sg < 0, vert(u, v, o) {
+    const t = v * 2 - 1, seed = id * 7 + (sg > 0 ? 1 : 4);
+    const plan = wing ? Math.pow(Math.max(0, 1 - Math.pow(u, 1.8)), 0.8) * lerp(0.75, 1, smoothstep(0, 0.25, u)) : Math.sqrt(Math.max(0, 1 - Math.pow(u, 2.6))) * lerp(0.42, 1, smoothstep(0, 0.4, u));
+    const tear = t < 0 ? 0.42 * Math.max(0, noise3(u * 7, seed, 1, 651)) + 0.30 * Math.abs(noise3(u * 24, seed, 2, 652)) : 0;
+    const c = t * plan * (1 - Math.abs(t) * tear) * chord * 0.5 - (wing ? 0 : 0.5 * u * u * chord);
+    o.p = [u * len, c, 0]; o.s = d / REACH; o.kind = KIND.PADDLE; o.u = u; o.v = v; o.aux = [id, sg, len, wing ? 1 : 0];
+    const ray = Math.pow(0.5 + 0.5 * Math.cos(t * (wing ? 15 : 9)), 3);
+    o.skin = [0.55 + 0.45 * smoothstep(0, 0.25, u), clamp01((0.25 + 0.75 * smoothstep(0.15, -0.8, t)) * (1 - 0.5 * ray)), 0, 0.5 * smoothstep(0.12, 0, u)]; o.tone = [ray, 0, 1, 0];
+  } });
+  for (const sg of [1, -1]) {
+    blade(0, sg, 15.5, 18.5, 5.4, N(20), N(6), true);
+    for (let k = 0; k < PADDLES; k++) blade(k + 1, sg, paddleAt(k), PADDLE(paddleAt(k)) * (0.92 + 0.16 * hash2(k, sg + 3, 653)), lerp(3.4, 1.7, k / PADDLES), N(8), N(4), false);
+  }
+
+  // --- a low torn crest, a tall tail -----------------------------------------
+  m.sheet({ nu: N(84), nv: N(2, 1), vert(u, v, o) {
+    const d = lerp(14, 53, u), ray = Math.pow(0.5 + 0.5 * Math.cos(TAU * d / 1.72), 2);
+    const top = 2.5 * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.65)), 0.7) * (0.45 + 0.55 * ray) * (1 - 0.6 * Math.max(0, noise3(d * 0.4, 1, 1, 661)));
+    o.p = [0, TALL(d) - 0.2 + v * top, 0]; o.aux[0] = -v * top * 0.9; o.aux[1] = v; o.s = d / REACH; o.kind = KIND.CREST; o.u = u; o.v = v; o.skin = [0.6 + 0.4 * v, 0.8 * v, 0, 0]; o.tone = [ray, 0, 1, 0];
+  } });
+  for (const sg of [1, -0.72]) m.sheet({ nu: N(16), nv: N(4), flip: sg < 0, vert(u, v, o) {
+    const t = v * 2 - 1, w = 1.7 * Math.pow(1 - u, 0.7) * (1 - 0.4 * (t < 0 ? Math.abs(noise3(u * 14, sg, 1, 663)) : 0)) + 0.05;
+    o.p = [0, sg * 8.6 * u, 0]; o.aux[0] = -(8.5 * Math.pow(u, 1.7)) + t * w; o.aux[1] = u; o.s = 51.5 / REACH; o.kind = KIND.TAIL; o.u = u; o.v = v; o.skin = [0.7, 0.7 * u, 0, 0]; o.tone = [Math.pow(0.5 + 0.5 * Math.cos(t * 9), 3), 0, 1, 0];
+  } });
+
+  // --- feelers ----------------------------------------------------------------
+  const feeler = (sg, d, len, rad, a, y, x, nu) => m.sheet({ nu, nv: 3, wrap: true, vert(u, v, o) {
+    const p = v * TAU, r = rad * (1 - 0.85 * u) * (1 + 0.5 * Math.pow(0.5 + 0.5 * Math.cos(u * len * 2.2), 6));
+    o.p = [Math.cos(p) * r, Math.sin(p) * r, 0]; o.aux = [sg, len, a, 0]; o.s = d / REACH; o.kind = KIND.FEELER; o.u = u; o.v = v; o.skin = [1, 0.4, 0, 0]; o.tone = [x / 2, y / 4 + 0.5, 0, 0];
+  } });
+  for (const sg of [1, -1]) {
+    feeler(sg, 9.2, 27, 0.13, 1, 1.2, 0.8, N(26));
+    if (q > 0.4) for (let k = 0; k < 4; k++) feeler(sg, 1.6 + k * 1.9, 3.4 + 1.5 * k, 0.045, -0.2 - 0.25 * k, -0.45 - 0.1 * k, 0.4 + 0.08 * k, N(8));
+  }
+
+  // --- what comes off it at speed --------------------------------------------
+  const vap = q > 0.7 ? 7 : q > 0.4 ? 5 : 4;
+  for (const sg of [1, -1, 0]) for (let k = 0; k < (sg ? vap : 4); k++) m.sheet({ nu: N(36, 14), nv: 1, vert(u, v, o) {
+    o.p = [v * 2 - 1, 0, 0]; o.aux = [sg, sg ? (k + 1.3 * hash2(k, sg + 4, 671)) * 5 / vap : k, hash2(k, sg + 2, 671), sg ? 0 : (k & 1 ? -1 : 1)]; o.s = sg ? 24 / REACH : 58 / REACH; o.kind = KIND.VAPOUR; o.u = u; o.v = v;
+  } });
+  return m;
 }
 
 // ---------------------------------------------------------------------------
-// The tell's shader
+// Shaders
 // ---------------------------------------------------------------------------
-//
-// GLSL ES 3.00, declared through `glslVersion: GLSL3` — the same as
-// `cloud.glsl.js`, which is the shader this one has to agree with. It is not
-// optional here: `gl_FragDepth` does not exist in ES 1.00 without an extension,
-// and writing depth is the mechanism.
 
-const TELL_VERT = /* glsl */`
-out vec3 vObj;
-out vec3 vWorld;
-out vec3 vNrm;
-out vec3 vView;
-void main() {
-  vObj = position;
-  vec4 wp = modelMatrix * vec4(position, 1.0);
-  vWorld = wp.xyz;
-  // World normal. Used only for the rim fade, so the non-uniform part of the
-  // model matrix (there is none — the view scales uniformly) does not matter.
-  vNrm = normalize(mat3(modelMatrix) * normal);
-  vec4 vp = viewMatrix * wp;
-  // View space is carried through because the composite's aerial term is a
-  // function of slant range, not of depth: it reconstructs a view-space z from
-  // the buffer and divides by cos(angle off axis). Reproducing that needs the
-  // angle, and the angle is the view-space direction. Using one distance for the
-  // whole sleeve instead puts a radial gradient of error across the frame — the
-  // corner of a 62 degree view is off axis by fifty.
-  //
-  // (No backticks anywhere in these shader strings: they are template literals,
-  // and a backtick in a comment ends the shader mid-word. It cost a boot.)
-  vView = vp.xyz;
-  gl_Position = projectionMatrix * vp;
+const PARS = /* glsl */`
+in vec4 aPart; in vec4 aAux; in vec4 aSkin; in vec4 aTone;
+uniform mat4 uBody;
+uniform float uTime, uBeat, uGape, uFold, uProbe, uSpeed, uRow, uScent;
+out vec4 vMore;
+${PIXEL_GLSL}
+${SPINE_GLSL}
+vec2 arc(float phi, float c, float u) { return abs(c) < 1e-3 ? u * vec2(cos(phi), sin(phi)) : vec2(sin(phi + c * u) - sin(phi), cos(phi) - cos(phi + c * u)) / c; }
+/** A limb held out to one side: how far back it is swept, how high, how it bends. */
+void held(float id, float side, float len, float u, float wing, out vec3 p, out vec3 d, out vec3 c, out vec3 n) {
+  float beat, sweep, lift, curl;
+  if (wing > 0.5) {
+    beat = sin(uBeat * 0.5 - 0.6); sweep = mix(0.62, 1.42, uFold); lift = mix(0.10 + 0.14 * beat * uRow, -0.10, uFold); curl = mix(-0.30 + 0.22 * sin(uBeat * 0.5 - 1.5) * uRow, -0.05, uFold);
+  } else {
+    // Each one a little after the one behind it.
+    beat = sin(uBeat + id * 0.62); sweep = mix(0.55, 1.22, uFold) + 0.16 * cos(uBeat + id * 0.62) * uRow; lift = -0.12 + mix(0.62, 0.22, uFold) * beat * uRow; curl = 0.55 * sin(uBeat + id * 0.62 - 1.1) * uRow - 0.2;
+  }
+  float s2 = sweep + 0.45 * u * (1.0 - uFold), a = lift + curl * u;
+  // In the plane of the sweep, then lifted out of it.
+  vec3 out3 = vec3(side * cos(s2), 0.0, -sin(s2)), up = vec3(0.0, 1.0, 0.0);
+  vec2 k = arc(lift, curl, u) * len; vec3 o0 = vec3(side * cos(sweep + 0.22 * u * (1.0 - uFold)), 0.0, -sin(sweep + 0.22 * u * (1.0 - uFold)));
+  p = o0 * k.x + up * k.y; d = out3 * cos(a) + up * sin(a); c = vec3(side * sin(s2), 0.0, cos(s2));
+  // Feathered: the trailing edge lags the stroke.
+  float tw = (wing > 0.5 ? 0.12 : 0.45) * cos(uBeat * (wing > 0.5 ? 0.5 : 1.0) + id * 0.62) * uRow; vec3 nn = -sin(a) * out3 + cos(a) * up;
+  c = c * cos(tw) + nn * sin(tw); n = normalize(cross(d, c)) * -side;
 }
 `;
 
-const TELL_FRAG = /* glsl */`
-precision highp float;
+const VERTEX = /* glsl */`
+  vec3 p = position, n = normal; float s = aPart.x, u = aPart.z; vec4 q; vec3 c; int kind = int(aPart.y + 0.5);
+  vRest = position + vec3(0.0, 0.0, -s * uSpineL); vRestN = normal; vSkin = aSkin; vTone = aTone; vPart = aPart; vMore = vec4(0.0);
+  bool world = false;
+  if (kind == 1) {
+    // Rigid from the point to the hinge.
+    float z = ${HINGE.toFixed(1)} - s * uSpineL + aAux.y, a = (aAux.x > 0.0 ? 0.30 : -0.58) * uGape, cs = cos(a), sn = sin(a), y = p.y + 0.12 * aAux.x;
+    p = vec3(p.x, y * cs + z * sn, z * cs - y * sn); n = vec3(n.x, n.y * cs + n.z * sn, n.z * cs - n.y * sn);
+    vRest = vec3(position.xy, z); s = ${(HINGE / REACH).toFixed(6)}; vMore.x = aAux.z;
+  } else if (kind == 2) {
+    vec3 a, d, ch, nn; held(aAux.x, aAux.y, aAux.z, u, aAux.w, a, d, ch, nn);
+    // Ribs in the web, and slack between them.
+    float t = aPart.w * 2.0 - 1.0; p = a + ch * position.y + nn * 0.10 * aTone.x * (1.0 - u) + nn * 0.22 * sin(uTime * 5.0 + u * 9.0 + aAux.x) * u * (1.0 - t) * 0.5;
+    n = normalize(nn + ch * 0.45 * sin(t * (aAux.w > 0.5 ? 15.0 : 9.0)) * (1.0 - u * 0.6));
+    p += vec3(aAux.y * (aAux.w > 0.5 ? 1.2 : 0.85), aAux.w > 0.5 ? 0.2 : -0.35, 0.0) * (1.0 - 0.6 * smoothstep(0.17, 0.30, s));
+    vRest = vec3(position.x, position.y, aAux.x * 11.0 + aAux.y * 5.0); vRestN = vec3(0.0, 0.0, 1.0); vMore.x = aAux.w;
+  } else if (kind == 3 || kind == 4) {
+    p = position; p.z += aAux.x; float w = uTime * 7.0 + s * 160.0; p.x += (kind == 3 ? 0.35 * aAux.y * aAux.y : 0.0) * sin(w);
+    n = normalize(vec3(1.0, 0.0, 0.35 * cos(w) * aAux.y + 0.35 * sin(aPart.w * 18.0))); vRest = vec3(aAux.x, position.y, s * uSpineL); vRestN = vec3(1.0, 0.0, 0.0);
+  } else if (kind == 5) {
+    // Held out in the air you came through; laid back when it has stopped asking.
+    float big = aAux.z > 0.5 ? 1.0 : 0.0, sg = aAux.x, len = aAux.y, ph = uTime * (1.3 + 2.4 * uScent) + sg * 1.4;
+    float back = max(uFold, 0.85 * smoothstep(0.1, 0.8, uSpeed)), open = mix(0.42 + 0.26 * uProbe * sin(ph), 2.55, back), bend = mix(1.75, 0.35, back) + 0.25 * sin(ph - 1.1) * (1.0 - 0.6 * back);
+    float rise = big * mix(0.42, 0.10, uFold) + (1.0 - big) * aAux.z;
+    #define FEEL(U) (vec3(sg * arc(open, bend, (U)).y, arc(open, bend, (U)).y * rise + (U) * (U) * 0.10 * sin(ph * 1.7 - (U) * 4.0), arc(open, bend, (U)).x) * len)
+    vec3 a = FEEL(u), b = FEEL(u + 0.02), t = normalize(b - a), sx = normalize(cross(t, vec3(0.1, 1.0, 0.05))), sy = cross(sx, t);
+    float hinge = big > 0.5 ? 0.0 : -0.58 * uGape, z = big > 0.5 ? 0.0 : ${HINGE.toFixed(1)} - s * uSpineL; vec3 root = vec3(sg * aTone.x * 2.0, (aTone.y - 0.5) * 4.0, 0.0);
+    root = vec3(root.x, root.y * cos(hinge) + z * sin(hinge), z * cos(hinge) - root.y * sin(hinge)); if (big < 0.5) s = ${(HINGE / REACH).toFixed(6)};
+    spine_at(s, c, q); vec3 at = (uBody * vec4(c + q_rot(q, root + a), 1.0)).xyz; float r = length(position.xy), least = 0.55 * pixel_at(at);
+    p = root + a + (sx * position.x + sy * position.y) * max(1.0, least / max(r, 1e-3)); n = normalize(sx * position.x + sy * position.y + 1e-5); vSkin.x = clamp(r / least, 0.2, 1.0); vRest = vec3(position.xy, u * len);
+  } else if (kind == 6) {
+    // The air it has already gone through. It stays where the wing left it.
+    float sg = aAux.x, k = aAux.y, sd = aAux.z, run = mix(24.0, 105.0, pow(fract(sd * 7.3), 1.6)) * uSpeed * u; vec3 tip, d, ch, nn;
+    if (sg != 0.0) { held(0.0, sg, 18.5, 1.0 - 0.055 * k, 1.0, tip, d, ch, nn); tip += vec3(sg * 1.2, 0.2, 0.0) - ch * 0.35 * k; s = ${(15.5 / REACH).toFixed(6)} - tip.z / uSpineL; tip.z = 0.0; }
+    else { tip = vec3(0.0, aAux.w > 0.0 ? 8.4 : -6.0, 0.0); }
+    s += run / uSpineL; float r2 = (0.25 + u) * (1.4 + 2.6 * u), w = u * (6.0 + 9.0 * fract(sd * 3.1)) + sd * 40.0 - uTime * 1.5;
+    #define TRAIL(S, U) (tip * (1.0 - 0.18 * (U)) + vec3(sin(w + (U)), cos(w * 0.83 + sd * 9.0), 0.0) * r2 * 0.55)
+    vec3 c2; vec4 q2; spine_at(s, c, q); spine_at(s + 0.004, c2, q2);
+    vec3 a = (uBody * vec4(c + q_rot(q, TRAIL(s, u)), 1.0)).xyz, b = (uBody * vec4(c2 + q_rot(q2, TRAIL(s, u)), 1.0)).xyz;
+    vec3 V = normalize(cameraPosition - a), sd3 = normalize(cross(b - a + 1e-4, V) + 1e-5); float px = pixel_at(a), wd = mix(0.035, 0.26, sqrt(u)) * (0.4 + 1.1 * sd), least = 0.6 * px;
+    // A line at any distance: a fixed width in the world would be a sheet across
+    // the glass to anyone who flew through it.
+    vP = a + sd3 * position.x * clamp(wd, least, 2.2 * px) * smoothstep(18.0, 32.0, distance(a, cameraPosition)); vN = V; vPose = vec4(0.0, 0.0, 0.0, 1.0); vRest = vec3(position.x * wd, run, sd * 50.0 + sg * 13.0 + k * 7.0); vMore = vec4(clamp(wd / least, 0.45, 1.0), position.x, 0.0, 0.0);
+    world = true;
+  }
+  if (!world) { spine_at(s, c, q); vP = (uBody * vec4(c + q_rot(q, p), 1.0)).xyz; vN = mat3(uBody) * q_rot(q, n); vPose = q; }
+`;
 
-in vec3 vObj;
-in vec3 vWorld;
-in vec3 vNrm;
-in vec3 vView;
-layout(location = 0) out vec4 fragColor;
+const SURFACE_PARS = /* glsl */`
+in vec4 vMore;
+uniform mat4 uBody;
+uniform float uTime, uSpeed, uSeed;
+`;
 
-uniform sampler2D uCloud;      // last frame's march: rgb in-scatter, a transmittance
-uniform vec2  uCloudTexel;     // 1 / cloudRT size
-uniform vec3  uPrevFwd;        // the basis that produced uCloud, not this frame's
-uniform vec3  uPrevRight;
-uniform vec3  uPrevUp;
-uniform vec2  uPrevTanHalf;
-
-uniform vec3  uSkyZenith;      // the composite's own sky, so the reconstruction
-uniform vec3  uSkyHorizon;     // of an empty pixel matches what it would have been
-uniform vec3  uSkyGround;
-uniform vec3  uHaze;
-uniform float uAerialK;
-
-uniform float uStrength;       // 0 at a drift, tellAmplitude at the committed speed
-uniform float uScroll;         // seconds of aft-streaming, pre-wrapped on the CPU
-uniform vec3  uSpan;           // object-space z ahead, z behind, sleeve radius
-uniform vec2  uFeature;        // turbulence cell size, lateral and along the axis
-uniform float uTapPx;          // ratio tap reach, in cloud-buffer texels
-uniform vec3  uSlab;           // cloud layer base, top, and the march's max range
-uniform vec2  uClipNF;         // camera near and far, for encoding gl_FragDepth
-
-// --- the sky, as COMPOSITE_FRAG builds it ---------------------------------
-//
-// The same two smoothsteps over the same three colours. The sun halo is left
-// out: it peaks at 0.02 against a horizon of 0.032 and only within about twelve
-// degrees of a light that is never on screen, and carrying it would mean this
-// file owning a copy of a number that belongs to the composite.
-vec3 tellSky(vec3 rd) {
-  float t = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-  vec3 c = mix(uSkyGround, uSkyHorizon, smoothstep(0.10, 0.50, t));
-  return mix(c, uSkyZenith, smoothstep(0.50, 0.98, t));
-}
-
-float tellHash(vec3 p) {
-  p = fract(p * 0.3183099 + vec3(0.71, 0.113, 0.419));
-  p *= 17.0;
-  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-
-float tellNoise(vec3 x) {
-  vec3 i = floor(x), f = fract(x);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(mix(tellHash(i + vec3(0,0,0)), tellHash(i + vec3(1,0,0)), f.x),
-        mix(tellHash(i + vec3(0,1,0)), tellHash(i + vec3(1,1,0)), f.x), f.y),
-    mix(mix(tellHash(i + vec3(0,0,1)), tellHash(i + vec3(1,0,1)), f.x),
-        mix(tellHash(i + vec3(0,1,1)), tellHash(i + vec3(1,1,1)), f.x), f.y), f.z);
-}
-
-void main() {
-  vec3 toEye = vWorld - cameraPosition;
-  float dist = length(toEye);
-  vec3 rd = toEye / max(dist, 1e-4);
-
-  // --- how hard the medium is stirred here ---------------------------------
-  //
-  // u runs 0 at the leading tip of the sleeve to 1 at the trailing one.
-  float u = clamp((vObj.z - uSpan.x) / (uSpan.y - uSpan.x), 0.0, 1.0);
-
-  // Swirl before sampling: the sleeve is rolled about its own axis at a rate
-  // that varies along it, so the filaments wind rather than lying in planes.
-  // Without this the noise is stationary in the animal's frame and the whole
-  // disturbance reads as a decal painted on a tube.
-  float roll = uScroll * 0.55 + u * 2.3;
-  float cs = cos(roll), sn = sin(roll);
-  vec2 sw = vec2(vObj.x * cs - vObj.y * sn, vObj.x * sn + vObj.y * cs);
-  vec3 q = vec3(sw / uFeature.x, vObj.z / uFeature.y + uScroll);
-
-  // Two octaves. A third buys detail finer than the filaments the taps can see
-  // around, which is the resolution limit set out in the header.
-  float n = tellNoise(q) * 0.66 + tellNoise(q * 2.7 + 11.3) * 0.34;
-  n = n * 2.0 - 1.0;
-
-  // Ridges, not blobs. Everything under the knee is flat air; what survives is
-  // thin signed filaments — piled up where n is high, scoured where it is low.
-  // A plain n would fill the whole sleeve and there would be no clean tap left
-  // anywhere inside it.
-  float s = n * smoothstep(0.30, 0.85, abs(n));
-
-  // Ends: fade to nothing well inside the geometry so the spindle has no tip.
-  float ends = smoothstep(0.0, 0.22, u) * (1.0 - smoothstep(0.72, 1.0, u));
-  // Rim: the drawn surface is the far wall of the sleeve, so it turns edge-on
-  // exactly at the silhouette. Killing the strength there is what removes the
-  // outline — the shape ends in a fade instead of a boundary, which is the whole
-  // difference between vapour and a prop.
-  float rim = pow(abs(dot(vNrm, rd)), 0.8);
-
-  s *= uStrength * ends * rim;
-
-  // No discard, and that is deliberate — it is the opposite of what an
-  // alpha-tested effect wants and it was measured both ways.
-  //
-  // Every fragment of this sleeve writes a depth far from anything else in the
-  // frame, and COMPOSITE_FRAG reconstructs the cloud with a filter that refuses
-  // to mix samples whose depths disagree. So every edge of the drawn region is a
-  // seam in that reconstruction. Discarding the weak fragments makes an edge
-  // around *every filament*: it measured a 92-level fringe. Drawing all of them
-  // leaves exactly one edge, the sleeve's own outline, where the rim fade has
-  // already taken the strength to nothing — 28 levels at worst, and falling.
-  //
-  // --- how much light one unit of s is worth --------------------------------
-  //
-  // Re-project into the buffer's own frame first. uPrev* is the basis the march
-  // used, which is one frame behind this one; inverting COMPOSITE_FRAG's ray
-  // construction with it makes the lookup exact under rotation.
-  float pz = max(dot(rd, uPrevFwd), 1e-3);
-  // Clamped, not discarded, for the reason above: a fragment that fell outside
-  // last frame's frustum still has to write its depth, or the frame edge grows a
-  // seam every time the camera turns. Clamping reads the nearest edge texel,
-  // which is the right answer to within the parallax of one frame.
-  vec2 uv = clamp(vec2(dot(rd, uPrevRight) / (pz * uPrevTanHalf.x),
-                       dot(rd, uPrevUp)    / (pz * uPrevTanHalf.y)) * 0.5 + 0.5,
-                  vec2(0.0), vec2(1.0));
-
-  vec3 sky = tellSky(rd);
-  // The same three-by-three Gaussian COMPOSITE_FRAG reconstructs the cloud with,
-  // and for the same reason: what this fragment needs is not the background but
-  // the *ratio* the composite is about to divide by, and a ratio taken through a
-  // different filter than the divisor is not that ratio.
-  //
-  // This was measured. A five-tap spiral at 1.5 texels overshot by a factor of
-  // three where the kernels disagreed most — across a hard cloud silhouette,
-  // where the transmittance swings from 0.9 to 0.01 inside the neighbourhood —
-  // and put an 88-level darkening on filaments meant to carry about twenty.
-  vec4 acc = vec4(0.0);
-  float wsum = 0.0;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      float w = exp(-float(i * i + j * j) * 0.9);
-      acc += texture(uCloud, uv + vec2(i, j) * uTapPx * uCloudTexel) * w;
-      wsum += w;
+const SURFACE = /* glsl */`
+  int kind = int(vPart.y + 0.5); float u = vPart.z;
+  if (kind == 6) {
+    // Vapour: it is the same stuff as the weather and is lit the same way. Drawn
+    // solid, because the march needs a depth to stop at, and faded into whatever
+    // the probe says is behind it.
+    float fine = detail2(vec2(vRest.y / 26.0 - uTime * 0.05, vRest.z * 0.137), D_FLESH).h, broad = detail2(vec2(vRest.y / 90.0, vRest.z * 0.31), D_HIDE).h;
+    // Up close it comes apart. Nothing inside thirty-five metres, all of it by
+    // ninety, and between the two the gaps in the noise open until they meet.
+    float gone = 1.0 - smoothstep(35.0, 90.0, distance(vP, cameraPosition)), body = 0.6 * fine + 0.5 * broad + 0.25 * (1.0 - u);
+    float on = smoothstep(0.05, 0.6, uSpeed) * smoothstep(0.0, 0.03, u) * (1.0 - u) * smoothstep(0.30, 0.75, body - 1.1 * gone) * (1.0 - gone);
+    float al = on * vMore.x * (1.0 - vMore.y * vMore.y);
+    // And its edges are a scatter of drops, not a cut.
+    float grain = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    if (al < 0.02 + 0.30 * grain) discard;
+    vec3 up = uEnvFromWorld * vec3(0.0, 1.0, 0.0); s.albedo = vec3(0.0); s.f0 = 0.0; s.coat = 0.0; s.thin = 0.0; s.ao = 0.0;
+    vec3 sun = vec3(0.0); for (int i = 0; i < 3; i++) sun += uSunCol3[i] * uShade[i];
+    vec3 lit = 0.11 * env_irradiance(up) + 0.07 * env_irradiance(-up) + 0.022 * sun;
+    s.emit = mix(env_radiance(uEnvFromWorld * -s.V, 0.3) * 0.5, lit, al);
+  } else {
+    if (kind >= 2) s.N = normalize(dot(vN, s.V) < 0.0 ? -vN : vN);
+    vec3 rn = normalize(vRestN + 1e-5), r = vRest + uSeed * vec3(3.1, 7.7, 5.3);
+    Detail a = detail3(r / 5.2, rn, D_HIDE), b = detail3(r / 1.7, rn, D_HIDE), f = detail3(r / 2.6, rn, D_FLESH), v = detail3(r / 6.4, rn, D_VEIN);
+    // What there is to see of the inside of a mouth from inside it.
+    Detail fine = detail3(r / 0.62, rn, D_FLESH), sore = detail3(r / 1.9, rn, D_VEIN); f.g += fine.g * 0.7 + sore.g * 0.4; f.h = clamp(f.h * (0.55 + 0.9 * fine.h) - 0.25 * sore.a, 0.0, 1.0);
+    float gum = vSkin.z, bone = vSkin.w; mat3 M = mat3(uBody);
+    if (kind == 0) {
+      s.N = tilt(s.N, M * q_rot(vPose, (a.g * 0.55 + b.g * 0.35) * (1.0 - gum) + f.g * gum));
+      float under = smoothstep(0.1, -0.8, vRestN.y);
+      vec3 hide = mix(vec3(0.009, 0.011, 0.014), vec3(0.050, 0.050, 0.052), under * 0.9) * (0.5 + 1.0 * a.a) * mix(0.6, 1.1, b.h);
+      // Pale at the trailing edge of each plate, where they have worn on each other.
+      hide = mix(hide, vec3(0.085, 0.082, 0.078) * (0.4 + 0.8 * b.h), 0.55 * smoothstep(0.80, 0.98, vTone.w) * (0.4 + vTone.x));
+      vec3 skull = vec3(0.150, 0.138, 0.118) * (0.35 + 0.8 * a.h) * mix(0.55, 1.0, vTone.x);
+      s.albedo = mix(mix(hide, skull, bone), vec3(0.055, 0.010, 0.013) * (0.4 + f.h), gum); s.inside = mix(vec3(0.16, 0.050, 0.040), vec3(0.40, 0.07, 0.05), gum);
+      s.rough = mix(0.45, 0.6, bone); s.coat = mix(1.0, 0.55, bone); s.coatRough = mix(0.20, 0.34, bone); s.ao *= mix(0.7, 1.0, a.h);
+    } else if (kind == 1) {
+      s.N = tilt(s.N, M * q_rot(vPose, (a.g * 0.45 + b.g * 0.45) * bone * (1.0 - vTone.y) + f.g * gum));
+      float tooth = vTone.y, t = vMore.x;
+      vec3 skull = vec3(0.170, 0.155, 0.130) * (0.30 + 0.85 * a.h) * mix(0.45, 1.0, vTone.x) * mix(0.7, 1.05, b.h);
+      vec3 needle = mix(vec3(0.080, 0.045, 0.026), vec3(0.36, 0.32, 0.23), smoothstep(0.05, 0.75, t)) * mix(1.0, 0.5, vTone.z);
+      vec3 raw = vec3(0.060, 0.011, 0.014) * (0.35 + 0.9 * f.h);
+      s.albedo = mix(mix(raw, skull, bone), mix(needle, raw, gum), tooth); if (tooth < 0.5) s.albedo = mix(s.albedo, raw, gum);
+      s.inside = vec3(0.34, 0.09, 0.06); s.rough = mix(0.55, 0.32, tooth); s.coat = mix(0.6, 0.8, tooth); s.coatRough = 0.22;
+    } else if (kind == 2 || kind == 3 || kind == 4) {
+      float ray = vTone.x;
+      s.albedo = mix(vec3(0.011, 0.012, 0.015), vec3(0.050, 0.046, 0.044), ray * 0.7) * (0.5 + a.a); s.albedo = mix(s.albedo, vec3(0.12, 0.11, 0.09), bone);
+      s.inside = mix(vec3(0.34, 0.085, 0.055), vec3(0.26, 0.15, 0.12), u) * (1.0 - 0.8 * v.a) * (1.0 - 0.6 * ray); s.rough = 0.5; s.coat = 0.85; s.coatRough = 0.24;
+      float edge = kind == 2 ? max(0.55 * u * u, smoothstep(0.35, 0.0, vPart.w)) * smoothstep(1.0, 0.72, u) : vMore.x + smoothstep(0.4, 1.0, u); if (a.a * 0.8 < (kind == 4 ? 0.12 : 0.26) * edge * edge) discard;
+    } else {
+      s.albedo = vec3(0.035, 0.032, 0.030) * vSkin.x; s.inside = vec3(0.22, 0.09, 0.07) * vSkin.x; s.coat = 0.6 * vSkin.x;
     }
   }
-  acc /= wsum;
-
-  // B is the composite's own expression for a pixel with nothing in it. The
-  // divide by the column's transmittance is what the composite is about to undo
-  // when it multiplies the scene buffer by that same number: between them the
-  // fragment delivers exactly s * B of change and the background passes
-  // through untouched.
-  //
-  // The divide is bounded, and the bound is the honest limit of this whole
-  // approach. Transmittance in this world runs from 0.68 down to 0.0013 —
-  // measured, three decades — and a divide by the bottom of that range amplifies
-  // every disagreement between this frame's cloud and last frame's by the same
-  // three decades. Unbounded it put 200-level flares on filaments meant to carry
-  // twenty. Bounded at TELL_MAX_GAIN the stirring is delivered in full wherever
-  // the column still passes 1 / TELL_MAX_GAIN of its light, and tails off into
-  // masses more opaque than that, which is most of the way to being right for
-  // the wrong reason: a disturbance in the clear air in front of a solid wall of
-  // cloud does not have much to disturb.
-  vec3 B = acc.rgb + acc.a * sky;
-  vec3 ratio = B * min(1.0 / max(acc.a, 1.0e-4), ${TELL_MAX_GAIN.toFixed(1)});
-
-  // --- decide where to claim to be -----------------------------------------
-  //
-  // MARCH_FRAG clips every ray to the cloud slab before it starts, and stops at
-  // whichever comes first, the slab or uMaxDist. Reproducing that clip here
-  // gives the one distance at which writing depth costs *nothing*: claim to be
-  // exactly where the march was going to stop anyway and the column it
-  // accumulates over this pixel is unchanged, sample for sample.
-  //
-  // Only rays that stay inside the layer past the far plane — everything within
-  // about eight degrees of level, from inside the deck — cannot be given that
-  // distance, and those settle for the far plane and lose the tail beyond it.
-  float sT0 = 0.0, sT1 = uSlab.z;
-  if (abs(rd.y) > 1e-5) {
-    float a = (uSlab.x - cameraPosition.y) / rd.y;
-    float b = (uSlab.y - cameraPosition.y) / rd.y;
-    sT0 = max(sT0, min(a, b));
-    sT1 = min(sT1, max(a, b));
-  }
-  sT0 = max(sT0, 0.0);
-  // How far this particular fragment is allowed to claim. The limit is the far
-  // plane in *view-space z*, and view-space z is the slant range foreshortened
-  // by the angle off the view axis — so a pixel in the corner of a 62 degree
-  // frame, fifty degrees off axis, can honestly claim half again as far as one
-  // in the middle. Using the far plane as a slant range instead throws that away
-  // and truncates the edges of the frame harder than it has to.
-  float cosA = -vView.z / max(length(vView), 1e-4);
-  float farLimit = uClipNF.y * 0.999 / max(cosA, 0.30);
-  bool inSlab = sT1 > sT0;
-
-  // --- exact, or not at all -------------------------------------------------
-  //
-  // If the claim has to be clamped, the march loses everything between the far
-  // plane and uMaxDist over this fragment, and that loss is not subtle: with the
-  // stirring forced to zero it deletes whole distant cloud banks inside the
-  // sleeve's outline and leaves a hard curved seam where the sleeve ends — see
-  // evidence/whN_lit_150_on against its _off, and the amplified difference that
-  // goes with it. It is the same failure the ribbons had, in a new place.
-  //
-  // Fading the stirring cannot fix it, because the loss does not go through the
-  // stirring; only *not writing depth* fixes it. So this fragment does not
-  // write depth at all unless the claim can be honoured exactly, and the
-  // strength is taken to zero as that limit is approached so the boundary is a
-  // fade rather than an edge.
-  //
-  // The cost is stated plainly because it is large. From inside the deck, a ray
-  // has to be more than about eight degrees off level to leave the layer within
-  // twelve kilometres, so a pack viewed level — which is most of the time, since
-  // they fly at your altitude — has no tell. That is not a tuning choice: the
-  // march runs to 24 km and the camera main.js builds ends at 12, and no depth a
-  // view can write reaches past the second number. Raising camera.far to meet
-  // uMaxDist, or lowering uMaxDist to meet it, removes this entirely and is a
-  // one-line change in a file this one does not own.
-  float honest = inSlab ? 1.0 - smoothstep(0.80, 1.0, sT1 / farLimit) : 0.0;
-  if (honest <= 0.0) discard;
-  s *= honest;
-  float claim = clamp(sT1, 1.0, farLimit);
-
-  // The march dims the *sky* by the mist it crossed, but only for pixels with no
-  // geometry in them — geometry is faded by the composite instead, so that it is
-  // not fogged twice. Writing depth flips this pixel from the first rule to the
-  // second, and the sky term arrives undimmed unless it is dimmed here. Left
-  // out, it measured as a broad, hard-edged brightening over the whole sleeve.
-  float mist = exp(-uAerialK * (sT1 - sT0));
-
-  // --- write it where the composite will find it ----------------------------
-  //
-  // The composite mixes the scene buffer toward haze by the aerial term before
-  // it uses it, and computes that term from the slant range it reconstructs out
-  // of the depth this shader is about to write — not from where the sleeve
-  // actually is. Same distance, both sides.
-  float aer = 1.0 - exp(-claim * uAerialK);
-  vec3 scene = (sky * mist + s * ratio - uHaze * aer) / max(1.0 - aer, 1e-3);
-
-  // Window depth for a point at the claimed slant range along this ray. The depth
-  // buffer holds view-space z, which is the slant range foreshortened by the
-  // angle off the view axis, and the composite divides that back out.
-  float viewZ = max(claim * cosA, uClipNF.x * 2.0);
-  float ndc = ((uClipNF.y + uClipNF.x) - 2.0 * uClipNF.y * uClipNF.x / viewZ)
-            / (uClipNF.y - uClipNF.x);
-  gl_FragDepth = 0.5 * (ndc + 1.0);
-  fragColor = vec4(max(scene, vec3(0.0)), 1.0);
-}
 `;
 
-/**
- * One Wake Hunter, drawn.
- *
- * Three meshes at most, and only one of them at range:
- *   body   — spine, fins, caudal and filaments in a single buffer, one draw call
- *   tell   — the sleeve of stirred vapour; near and mid, dropped at far
- *   eyes   — two quads, near only
- *
- * Measured, five members with all of them inside 1,200 m: 17 draw calls and
- * 8,110 triangles, against budgets of 120 and 400,000.
- */
+// ---------------------------------------------------------------------------
+// The view
+// ---------------------------------------------------------------------------
+
+const cache = {};
+const lod = (name, q) => cache[name] || (cache[name] = buildWakeHunter(q).geometry());
+
 export class WakeHunterView extends CreatureView {
-  constructor(creature, opts = {}) {
-    super(creature, opts);
-
-    // YXZ so pitch happens in the yawed frame and roll happens in the pitched
-    // one. With Three's default XYZ the pitch axis stays world-X and a hunter
-    // diving on a heading of 90° corkscrews instead of nosing over — which it
-    // does constantly, because §10.3's third avoidance lever is that the thermal
-    // trail is above you and these things spend their lives climbing into it.
-    this.object3D.rotation.order = 'YXZ';
-
-    const L = creature.bodyLength || 55;
-    const i = creature.packIndex || 0;
-    const h = memberHash(i);
-
-    /**
-     * Per-member size jitter, ±11%.
-     *
-     * The pack must be hard to count and a rank of identical models is easy to
-     * count. Small enough that nobody could use it to identify an individual,
-     * large enough that the eye stops matching them up.
-     */
-    this.scaleJitter = 0.89 + h * 0.22;
-    this.object3D.scale.setScalar(this.scaleJitter);
-
-    this.L = L;
-    this.R = L * WAKE_HUNTER_VIEW.radiusFrac;
-
-    /**
-     * Phase offset for this member's body wave.
-     *
-     * The single most important number in this file for the pack reading as a
-     * pack. In phase, seven hunters beat like one animation clip played seven
-     * times and the group reads as a rigid formation of props; out of phase by
-     * an irrational-ish stride they read as seven animals that happen to be
-     * going the same way. Derived from `packIndex` so it is stable across a
-     * reload and identical in a replay.
-     */
-    this._phase = h * TAU;
-    /** ±6% beat rate, for the same reason. Identical rates re-sync visibly. */
-    this._beatScale = 0.94 + h * 0.12;
-
-    this._roll = 0;
-    this._bend = 0;
-    this._prevHeading = creature.heading || 0;
-    this._yawRate = 0;
-    this._barbelPhase = 0;
-    this._deformTick = 0;
-    this._lastLod = null;
-    this._tellAllowed = false;
-    this._camDist = 0;
-    /**
-     * Per-member offset into the turbulence, in the scroll's own units.
-     *
-     * Without it every animal in the pack is standing inside a bit-for-bit
-     * identical disturbance, and five identical patterns moving together read as
-     * one texture rather than as five animals stirring their own air.
-     */
-    this._tellScroll = h * 37.0;
-
-    // Reused scratch: the spine, resolved once per deform and read by the body,
-    // the fins, the caudal and the filaments. PERFORMANCE_BUDGET forbids
-    // per-frame allocation in the render path and this is the render path.
-    this._spX = new Float32Array(RINGS);   // lateral offset of the spine
-    this._spZ = new Float32Array(RINGS);   // along-body position
-    this._sSx = new Float32Array(RINGS);   // side basis vector, x
-    this._sSz = new Float32Array(RINGS);   // side basis vector, z
-    this._sFx = new Float32Array(RINGS);   // headward basis vector, x
-    this._sFz = new Float32Array(RINGS);   // headward basis vector, z
-  }
-
-  build() {
-    this._buildBody();
-    this._buildTell();
-    this._buildEyes();
-    this._built = true;
-    // One deform at rest so the first frame a body appears is not the flat
-    // template. Cheap insurance: a creature can be spawned already visible.
-    this._deform(0);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Geometry
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Body, pectorals, caudal and filaments in one buffer.
-   *
-   * One buffer because they share a material and a separate mesh per part would
-   * be four draw calls per animal and twenty-eight for a pack, against a budget
-   * of a hundred and twenty for the entire frame. The filaments are indexed
-   * *last* so `setDrawRange` can drop them at range without touching anything
-   * else — see `_applyLod`.
-   */
-  _buildBody() {
-    const L = this.L, R = this.R;
-    const pos = [];
-    const idx = [];
-
-    // Per-vertex animation metadata, parallel to `pos`. The deform reads these
-    // instead of branching on vertex index.
-    const vRing = [];    // which spine ring this vertex hangs off
-    const vLX = [], vLY = [], vLZ = [];  // local coords in that ring's frame
-    const vKind = [];    // 0 body · 1 pectoral · 2 caudal · 3 filament
-    const vSide = [];    // ±1 for the mirrored parts
-    const vSpan = [];    // 0..1 along a fin or filament, for the flex
-
-    const push = (ring, lx, ly, lz, kind, side, span) => {
-      pos.push(0, 0, 0);
-      vRing.push(ring); vLX.push(lx); vLY.push(ly); vLZ.push(lz);
-      vKind.push(kind); vSide.push(side); vSpan.push(span);
-      return (pos.length / 3) - 1;
+  build(ctx) {
+    super.build(ctx);
+    this.lighting = BodyLighting.for(this.opts.clouds);
+    this.local = new LocalLight(this.lighting);
+    this.spine = new Spine({ nodes: NODES, length: REACH, anchor: SHOULDER / REACH });
+    this.wake = new Wake(REACH, 120);
+    const u = this.uniforms = {
+      ...this.spine.uniforms, uBody: { value: this.object3D.matrixWorld },
+      uTime: { value: 0 }, uBeat: { value: 0 }, uGape: { value: 0 }, uFold: { value: 0 }, uProbe: { value: 1 }, uSpeed: { value: 0 }, uRow: { value: 1 }, uScent: { value: 0 }, uSeed: { value: 0 },
+      uViewH: { value: 1080 },
     };
-
-    // --- the body tube -------------------------------------------------------
-    const ringBase = [];
-    for (let i = 0; i < RINGS; i++) {
-      ringBase.push(pos.length / 3);
-      const hw = PROFILE_W[i] * R;
-      const hh = PROFILE_H[i] * R;
-      for (let j = 0; j < RADIAL; j++) {
-        const th = (j / RADIAL) * TAU;
-        const cx = Math.cos(th) * hw;
-        let cy = Math.sin(th) * hh;
-        // j === 2 is exactly +Y. The crest is a single pulled vertex, which
-        // gives a hard ridge with the two neighbours as its slopes.
-        if (j === 2) cy += PROFILE_CREST[i] * CREST_SCALE * R;
-        push(i, cx, cy, 0, 0, 0, 0);
-      }
-    }
-    for (let i = 0; i < RINGS - 1; i++) {
-      const a = ringBase[i], b = ringBase[i + 1];
-      for (let j = 0; j < RADIAL; j++) {
-        const k = (j + 1) % RADIAL;
-        idx.push(a + j, b + j, a + k);
-        idx.push(a + k, b + j, b + k);
-      }
-    }
-    // The nose is capped and the tail is not. The nose ring is 1.3 m across
-    // after the head was blunted and the material is double-sided, so an open
-    // one shows the inside of the animal from dead ahead — which is the one
-    // angle a hunter that has your trail presents. Nine triangles. The tail ring
-    // is 12 cm and the caudal covers it.
-    {
-      const tip = push(0, 0, 0, this.L * 0.012, 0, 0, 0);
-      const a = ringBase[0];
-      for (let j = 0; j < RADIAL; j++) idx.push(a + j, tip, a + ((j + 1) % RADIAL));
-    }
-
-    // --- the caudal fin ------------------------------------------------------
-    //
-    // Vertical and lunate, because the body is laterally compressed and a fish
-    // that swims by sweeping its tail sideways has a tail that stands upright.
-    // Forked rather than a single paddle: the notch is what separates "fast" from
-    // "large" at a glance, and this animal must never read as large.
-    const cH = L * WAKE_HUNTER_VIEW.caudalFrac;
-    for (const side of [1, -1]) {
-      const base = pos.length / 3;
-      const stations = [0, 0.45, 1.0];
-      for (let n = 0; n < stations.length; n++) {
-        const v = stations[n];
-        const y = side * cH * v;
-        // Swept back, and the chord narrows to a point: a straight-edged tail
-        // reads as a rudder rather than as something that moves water.
-        const zc = -cH * 0.62 * v * v - L * 0.012;
-        const half = lerp(L * 0.030, L * 0.006, v);
-        push(TAIL_RING, 0, y, zc + half, 2, side, v);
-        push(TAIL_RING, 0, y, zc - half, 2, side, v);
-      }
-      for (let n = 0; n < stations.length - 1; n++) {
-        const a = base + n * 2, b = base + (n + 1) * 2;
-        idx.push(a, b, a + 1);
-        idx.push(a + 1, b, b + 1);
-      }
-    }
-
-    // --- the pectoral blades -------------------------------------------------
-    //
-    // Scythes, swept hard back. They do almost nothing hydrodynamically here —
-    // their whole job is that a shape with two swept blades at the shoulders is
-    // recognisably a hunting animal at a range where nothing else on it resolves.
-    const fL = L * WAKE_HUNTER_VIEW.finLenFrac;
-    for (const side of [1, -1]) {
-      const base = pos.length / 3;
-      const stations = [0, 0.38, 0.72, 1.0];
-      for (let n = 0; n < stations.length; n++) {
-        const v = stations[n];
-        const x = side * fL * v;
-        const y = -fL * 0.18 * v * v;              // droops
-        const zc = -fL * 0.85 * v;                 // sweeps aft
-        const half = lerp(L * 0.055, L * 0.008, v);
-        push(FIN_RING, x, y, zc + half, 1, side, v);
-        push(FIN_RING, x, y, zc - half, 1, side, v);
-      }
-      for (let n = 0; n < stations.length - 1; n++) {
-        const a = base + n * 2, b = base + (n + 1) * 2;
-        idx.push(a, b, a + 1);
-        idx.push(a + 1, b, b + 1);
-      }
-    }
-
-    // Everything up to here is what a mid- or far-LOD body draws.
-    this._coreIndexCount = idx.length;
-
-    // --- the filaments -------------------------------------------------------
-    //
-    // §10.3's senses are both trail channels: it never smells the ship, only
-    // where the ship has been. These are that, made visible — six sensory
-    // filaments trailing under and beside the head, which sweep faster when the
-    // scent is strong (`trailExcess`). It is the only part of the animal that
-    // tells the player *why* it is where it is, and it is near-LOD only because
-    // at any range where the answer matters you are already too close.
-    const bL = L * WAKE_HUNTER_VIEW.barbelFrac;
-    const rw = PROFILE_W[BARBEL_RING] * this.R;
-    const rh = PROFILE_H[BARBEL_RING] * this.R;
-    for (let b = 0; b < BARBELS; b++) {
-      const psi = (b - (BARBELS - 1) / 2) * 0.52;   // splayed around the throat
-      const dx = Math.sin(psi), dy = -Math.cos(psi);
-      const px = Math.cos(psi), py = Math.sin(psi); // ribbon width direction
-      const rootX = dx * rw, rootY = dy * rh;
-      const base = pos.length / 3;
-      for (let n = 0; n < BARBEL_STATIONS; n++) {
-        const v = n / (BARBEL_STATIONS - 1);
-        const x = rootX + dx * bL * 0.42 * v;
-        const y = rootY + dy * bL * 0.30 * v - bL * 0.22 * v * v;
-        const z = bL * 0.90 * v;
-        const half = lerp(L * 0.008, L * 0.002, v);
-        push(BARBEL_RING, x + px * half, y + py * half, z, 3, b, v);
-        push(BARBEL_RING, x - px * half, y - py * half, z, 3, b, v);
-      }
-      for (let n = 0; n < BARBEL_STATIONS - 1; n++) {
-        const a = base + n * 2, c = base + (n + 1) * 2;
-        idx.push(a, c, a + 1);
-        idx.push(a + 1, c, c + 1);
-      }
-    }
-
-    const g = new THREE.BufferGeometry();
-    const posAttr = new THREE.BufferAttribute(new Float32Array(pos), 3);
-    posAttr.setUsage(THREE.DynamicDrawUsage);
-    g.setAttribute('position', posAttr);
-    g.setIndex(idx);
-    // Frustum culling reads this and the deform moves vertices outside the rest
-    // pose, so it is set once with slack rather than recomputed. Recomputing per
-    // frame would be an allocation and a full vertex pass for a sphere that is
-    // never wrong by more than the wave amplitude.
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), L * 0.75);
-
-    this._geo = g;
-    this._meta = {
-      ring: new Uint8Array(vRing), lx: new Float32Array(vLX),
-      ly: new Float32Array(vLY), lz: new Float32Array(vLZ),
-      kind: new Uint8Array(vKind), side: new Int8Array(vSide),
-      span: new Float32Array(vSpan),
-      count: vRing.length,
-    };
-    this._pos = posAttr;
-
-    this._body = new THREE.Mesh(g, bodyMaterial());
-    this._body.frustumCulled = true;
-    this.object3D.add(this._body);
-
-    // Normals are computed once, on the rest pose, and never again. The deform
-    // rotates each cross-section with the local spine tangent so the error is
-    // bounded by the wave's curvature, and on a body this dark under this
-    // little light the difference is not resolvable — where recomputing normals
-    // every frame for seven animals is a full second vertex pass for nothing.
-    //
-    // The spine has to be solved first: the frames start as zeroed arrays, and
-    // computing normals off that collapses every vertex onto the axis and bakes
-    // a degenerate mesh's normals in for the life of the object.
-    this._solveSpine(0);
-    this._deformBody(0);
-    g.computeVertexNormals();
-  }
-
-  /**
-   * The tell: a sleeve of stirred vapour on the flight axis.
-   *
-   * A closed spindle, built once and never touched again. Its radius goes to
-   * zero at both tips, which is what closes it — a capped cylinder would put a
-   * disc of constant depth across the nose, and a disc is exactly the kind of
-   * flat-ended shape the review caught the ribbons being.
-   */
-  _buildTell() {
-    const L = this.L;
-    const zA = L * WAKE_HUNTER_VIEW.tellAheadBodies;
-    const zB = -L * WAKE_HUNTER_VIEW.tellBehindBodies;
-    const rMax = L * WAKE_HUNTER_VIEW.tellRadiusBodies;
-
-    const pos = [];
-    const nrm = [];
-    const idx = [];
-    for (let n = 0; n < TELL_STATIONS; n++) {
-      const u = n / (TELL_STATIONS - 1);
-      const z = lerp(zA, zB, u);
-      // sin(pi u)^0.6 rather than sin(pi u): the 0.6 fattens the sleeve early
-      // and holds it wide over most of its length, so the profile is a spindle
-      // with blunt shoulders rather than a rugby ball. The ball tapers so far
-      // ahead of the nose that the disturbance stops covering the part of the
-      // sky the animal is about to arrive from, which is the one part §10.3
-      // cares about.
-      const r = rMax * Math.pow(Math.sin(Math.PI * Math.max(u, 1e-4)), 0.6);
-      // Slope of the profile, for the true surface normal. A cylinder's normal
-      // (radial, flat) would make `rimFade` wrong near the tips: the surface
-      // there is nearly perpendicular to the axis, and calling it radial would
-      // hold the strength up exactly where the shape is supposed to have ended.
-      const du = 1 / (TELL_STATIONS - 1);
-      const u0 = Math.max(u - du, 1e-4), u1 = Math.min(u + du, 1 - 1e-4);
-      const dr = rMax * (Math.pow(Math.sin(Math.PI * u1), 0.6)
-                       - Math.pow(Math.sin(Math.PI * u0), 0.6));
-      const dz = (zB - zA) * (u1 - u0);
-      // Outward normal of a surface of revolution: (-z', r') in the (radial, z)
-      // plane. `rimFade` only ever takes its absolute value, so a sign error
-      // here is invisible — which is exactly why it is worth getting right on
-      // paper rather than by looking at a capture.
-      const nr = -dz, nz = dr;
-      const nl = Math.hypot(nz, nr) || 1;
-      for (let j = 0; j < TELL_RADIAL; j++) {
-        const th = (j / TELL_RADIAL) * TAU;
-        const cx = Math.cos(th), cy = Math.sin(th);
-        pos.push(cx * r, cy * r, z);
-        nrm.push(cx * nr / nl, cy * nr / nl, nz / nl);
-      }
-    }
-    for (let n = 0; n < TELL_STATIONS - 1; n++) {
-      const a = n * TELL_RADIAL, b = (n + 1) * TELL_RADIAL;
-      for (let j = 0; j < TELL_RADIAL; j++) {
-        const k = (j + 1) % TELL_RADIAL;
-        idx.push(a + j, b + j, a + k);
-        idx.push(a + k, b + j, b + k);
-      }
-    }
-
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nrm), 3));
-    g.setIndex(idx);
-    g.boundingSphere = new THREE.Sphere(
-      new THREE.Vector3(0, 0, (zA + zB) * 0.5), (zA - zB) * 0.5 + rMax);
-
-    /**
-     * Opaque, back faces only, and no blending at all.
-     *
-     * No blending because the value written *is* the answer: it is the exact
-     * number that makes `COMPOSITE_FRAG` land on a stirred background, and a
-     * fraction of it would land somewhere else.
-     *
-     * Back faces because the sleeve is a closed shell and both walls write the
-     * same depth, so drawing both would rasterise every pixel twice for one
-     * result. Which wall is kept is not arbitrary: the far one is the surface
-     * whose normal turns edge-on at the silhouette in the direction `rimFade`
-     * expects, and it is the one whose object-space coordinate puts the noise
-     * behind the animal rather than in front of it.
-     *
-     * Two sleeves that overlap on screen do not compound — the depth test is
-     * `LessEqual` and both are at the same depth, so the later draw replaces the
-     * earlier. Both fade to nothing at their rims, so what that costs is a soft
-     * boundary between two low-contrast fields rather than a seam.
-     */
-    const m = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3,
-      vertexShader: TELL_VERT,
-      fragmentShader: TELL_FRAG,
-      uniforms: {
-        uCloud: { value: null },
-        uCloudTexel: { value: new THREE.Vector2(1 / 640, 1 / 360) },
-        uPrevFwd: { value: new THREE.Vector3(0, 0, -1) },
-        uPrevRight: { value: new THREE.Vector3(1, 0, 0) },
-        uPrevUp: { value: new THREE.Vector3(0, 1, 0) },
-        uPrevTanHalf: { value: new THREE.Vector2(1, 1) },
-        uSkyZenith: { value: new THREE.Vector3() },
-        uSkyHorizon: { value: new THREE.Vector3() },
-        uSkyGround: { value: new THREE.Vector3() },
-        uHaze: { value: new THREE.Vector3() },
-        uAerialK: { value: 9.0e-5 },
-        uStrength: { value: 0 },
-        uScroll: { value: this._tellScroll },
-        uSpan: { value: new THREE.Vector3(zA, zB, rMax) },
-        uFeature: {
-          value: new THREE.Vector2(L * WAKE_HUNTER_VIEW.tellFeatureBodies[0],
-                                   L * WAKE_HUNTER_VIEW.tellFeatureBodies[1]),
-        },
-        uTapPx: { value: TELL_TAP_TEXELS },
-        uSlab: { value: new THREE.Vector3(-900, 2600, 24000) },
-        uClipNF: { value: new THREE.Vector2(0.5, 12000) },
-      },
-      side: THREE.BackSide,
-      transparent: false,
-      depthWrite: true,
-      depthTest: true,
-      blending: THREE.NoBlending,
+    this.material = skinMaterial({
+      lighting: this.lighting, local: this.local, pars: PARS, vertex: VERTEX, surfacePars: SURFACE_PARS, surface: SURFACE,
+      uniforms: u, defines: { ...this.spine.defines }, side: THREE.DoubleSide,
     });
-    m.userData.owned = true;       // per-view, so `dispose()` may free it
-
-    this._tellGeo = g;
-    this._tellMat = m;
-    this._tell = new THREE.Mesh(g, m);
-    this._tell.frustumCulled = true;
-    // Off until something has decided how strong it is, and off for good if the
-    // clouds are not running: with no `cloudRT` there is no background to give
-    // back, and a sleeve that guesses one is the artefact this replaced.
-    this._tell.visible = false;
-    this.object3D.add(this._tell);
+    this.lods = { near: lod('near', 1), mid: lod('mid', 0.55), far: lod('far', 0.3) };
+    this.mesh = new THREE.Mesh(this.lods.near, this.material);
+    trackPixels(this.mesh, u.uViewH);
+    this.object3D.add(this.mesh);
+    const id = Number(String(this.creature.id ?? 0).replace(/\D/g, '')) || 0;
+    this.seed = hash2(id, this.creature.packIndex || 0, 683); u.uSeed.value = this.seed;
+    this.beat = 0; this.swim = 0; this.gape = 0.06; this.fold = 0; this.roll = 0; this.turn = 0; this.scent = 0; this.trail = 0; this.lift = 0;
+    this.lastHeading = this.creature.heading || 0; this.lastPitch = this.creature.pitch || 0;
   }
-
-  /**
-   * Two eyespots. Four triangles, and the reason a pack is uncountable.
-   *
-   * Quads on the sides of the head rather than spheres: at 1.4 m they are never
-   * more than a few pixels and a sphere would be sixty triangles to render the
-   * same three.
-   */
-  _buildEyes() {
-    const e = this.L * WAKE_HUNTER_VIEW.eyeFrac * 0.5;
-    const rw = PROFILE_W[BARBEL_RING] * this.R;
-    const rh = PROFILE_H[BARBEL_RING] * this.R;
-    const z = this._spineZ(BARBEL_RING);
-    const pos = [];
-    const idx = [];
-    for (const side of [1, -1]) {
-      const base = pos.length / 3;
-      const x = side * rw * 0.92;
-      const y = rh * 0.30;
-      pos.push(x, y - e, z - e, x, y + e, z - e, x, y + e, z + e, x, y - e, z + e);
-      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
-    g.setIndex(idx);
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, z), this.L * 0.1);
-
-    // Pale and cold. ART_DIRECTION reserves warmth for events, and a wet eye
-    // catching a luminary is not an event; it is the least this creature could
-    // possibly emit and still be looking at you.
-    // `forceSinglePass` for the same reason as the tell: two quads facing
-    // opposite ways do not need a two-pass sort, and the second pass is a draw
-    // call per animal.
-    const m = glowMaterial(0xa8d2dd, 1, {
-      side: THREE.DoubleSide, depthWrite: false, forceSinglePass: true,
-    });
-    m.userData.owned = true;
-    this._eyeMat = m;
-    this._eyes = new THREE.Mesh(g, m);
-    this._eyeGeo = g;
-    this.object3D.add(this._eyes);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Animation
-  // ---------------------------------------------------------------------------
-
-  /** Along-body position of a ring. Nose at +L/2, tail tip at -L/2. */
-  _spineZ(i) { return (0.5 - i / (RINGS - 1)) * this.L; }
 
   step(dt, d, ctx) {
-    const c = this.creature;
-    this._camDist = d;
+    const c = this.creature, u = this.uniforms, t = ctx.simTime || 0, heading = c.heading || 0, pitch = c.pitch || 0;
+    const speed = c.speed || 0, strike = clamp01(c.strike || 0), attention = clamp01(c.attention || 0), scent = clamp01(c.trailExcess || 0);
+    const hunting = { ALERT: 0.25, SEARCHING: 0.4, TRACKING: 0.7, COMMITTED: 1 }[c.state] ?? 0;
 
-    // Yaw rate, measured rather than asked for: the simulation turns by writing
-    // `heading` and does not publish the rate. Wrapped through ±π so a heading
-    // crossing the branch cut does not produce a 360°/frame spike and snap the
-    // animal onto its back.
-    let dh = (c.heading || 0) - this._prevHeading;
-    while (dh > Math.PI) dh -= TAU;
-    while (dh < -Math.PI) dh += TAU;
-    this._prevHeading = c.heading || 0;
-    const raw = dt > 1e-5 ? dh / dt : 0;
-    // Smoothed towards the measurement rather than taken from it: at 120 Hz one
-    // frame of yaw is noise, and an unsmoothed bank strobes.
-    const k = 1 - Math.exp(-dt / WAKE_HUNTER_VIEW.bankLagSec);
-    this._yawRate += (raw - this._yawRate) * k;
+    // One beat for the pack, handed down it. Derived from speed, so it hurries when they do.
+    const late = (c.packIndex || 0) * 0.55 + this.seed * 0.4;
+    this.beat += dt * TAU * (0.34 + 0.0125 * Math.min(speed, 160)); this.swim = this.beat * 0.46;
+    const fold = Math.max(smoothstep(0.35, 0.85, strike), 0.55 * smoothstep(70, 125, speed));
+    this.fold = approach(this.fold, fold, strike > 0.3 ? 5 : 1.4, dt);
+    // A click, and the jaws knock.
+    const jaw = Math.max(0.05 + 0.10 * hunting, c.chirping ? 0.30 : 0, 0.42 * smoothstep(0.9, 1, attention) * hunting, smoothstep(0.25, 0.8, strike));
+    this.gape = approach(this.gape, jaw, c.chirping || strike > 0.2 ? 14 : 5, dt);
+    this.scent = approach(this.scent, scent, 1.2, dt);
+    this.trail = approach(this.trail, clamp01((speed - 16) / 70 + strike * 0.5), 1.5, dt);
 
-    // Bank into the turn. Positive heading rate is a turn to the animal's left
-    // (local +X), and banking into it puts that side down, hence the negation.
-    const bank = clamp(
-      -this._yawRate * WAKE_HUNTER_VIEW.bankPerYawRate,
-      -WAKE_HUNTER_VIEW.maxBank, WAKE_HUNTER_VIEW.maxBank);
-    this._roll += (bank - this._roll) * k;
+    // It leans into a corner and shows you its whole side.
+    const k = dt > 1e-5 ? 1 / dt : 0, rate = clamp(shortestAngle(this.lastHeading, heading) * k, -2, 2), climb = clamp((pitch - this.lastPitch) * k, -2, 2);
+    this.lastHeading = heading; this.lastPitch = pitch;
+    this.turn = approach(this.turn, rate, 2.2, dt); this.lift = approach(this.lift, climb, 2.2, dt);
+    this.roll = approach(this.roll, clamp(-this.turn * Math.max(speed, 20) / 16, -1.25, 1.25), 1.8, dt);
+    this.wake.push(c.position, heading, pitch);
 
-    // The base class wrote `rotation.y` from `heading`; pitch and roll are ours.
-    // Negated because a positive `pitch` climbs and a rotation about local +X
-    // pushes local +Z down.
-    this.object3D.rotation.x = -(c.pitch || 0);
-    this.object3D.rotation.z = this._roll;
-
-    const lod = this.lodLevel;
-    if (lod !== this._lastLod) { this._applyLod(lod); this._lastLod = lod; }
-
-    // The tell updates every frame it is allowed, *before* the deform throttle
-    // below and outside it. It has to: `uPrevFwd` and its three companions are
-    // the camera basis the cloud buffer was marched with, and running them at
-    // half rate at `mid` LOD would leave every other frame reconstructing the
-    // background through a basis two frames stale — which is a smear across the
-    // whole sleeve exactly when the player is turning to look at the pack.
-    if (this._tellAllowed) {
-      this._updateTell(dt, clamp01((c.speed || 0) / 120), ctx);
+    const sp = this.spine.begin(), calm = 1 - 0.7 * smoothstep(0.4, 0.9, strike), amp = lerp(0.8, 1.15, clamp01(speed / 90)) * calm;
+    for (let i = 0; i < sp.n; i++) {
+      const m = sp.s(i) * REACH, b = Math.min(m / BODY, 1), gone = Math.exp(-Math.max(0, m - BODY) / 16);
+      this.wake.at(Math.max(0, m - SHOULDER), heading);
+      const w = TAU * (m / 47) - this.swim + late * 0.8;
+      sp.yaw[i] = this.wake.a + amp * (0.035 + 0.40 * b * b) * Math.sin(w) * gone + this.turn * 0.35 * smoothstep(16, 0, m);
+      sp.pitch[i] = this.wake.b + amp * 0.10 * b * Math.sin(w * 0.8 + 1.1) * gone + this.lift * 0.3 * smoothstep(16, 0, m) + 0.05 * Math.sin(t * 0.7 + this.seed * 9) * (1 - b) * calm;
+      sp.roll[i] = this.roll * (1 - 0.3 * b) * Math.exp(-Math.max(0, m - BODY) / 90) + 0.10 * Math.sin(w + 0.7) * b * gone;
     }
+    sp.solve();
 
-    // Deform rate by LOD. At `far` the body is a couple of dozen pixels across
-    // and the wave is sub-pixel, so it is frozen entirely — which is most of the
-    // point of having a far LOD for something there are seven of.
-    this._deformTick++;
-    if (lod === 'far') return;
-    if (lod === 'mid' && (this._deformTick & 1)) return;
-    this._deform(dt);
+    u.uTime.value = t % 4096; u.uBeat.value = this.beat - late; u.uGape.value = this.gape; u.uFold.value = this.fold; u.uSpeed.value = this.trail;
+    u.uRow.value = (0.55 + 0.45 * clamp01(speed / 60)) * (1 - 0.6 * strike); u.uProbe.value = 1 - 0.4 * hunting; u.uScent.value = this.scent;
+    const g = this.lods[d < 700 ? 'near' : d < 2600 ? 'mid' : 'far'];
+    if (this.mesh.geometry !== g) this.mesh.geometry = g;
+    this.lighting.sync(ctx.clouds);
+    this.local.sync(ctx.clouds, c.position, dt, 25);
   }
 
-  _applyLod(lod) {
-    const near = lod === 'near';
-    // Filaments are the last indices in the buffer, so dropping them is a range
-    // change rather than a second mesh or a second draw call.
-    this._geo.setDrawRange(0, near ? Infinity : this._coreIndexCount);
-    this._eyes.visible = near;
-    // LOD says whether the tell is *allowed*; `_updateTell` says whether there is
-    // one. Both writing `visible` would let a slow frame latch it off for good.
-    this._tellAllowed = lod !== 'far';
-    if (!this._tellAllowed) this._tell.visible = false;
-  }
-
-  _deform(dt) {
-    const c = this.creature;
-    const L = this.L;
-    const speed = c.speed || 0;
-
-    // Beat frequency from speed, not from time: see `strideBodies`.
-    const hz = Math.max(
-      WAKE_HUNTER_VIEW.minBeatHz,
-      (speed / (WAKE_HUNTER_VIEW.strideBodies * L)) * this._beatScale);
-    this._phase += hz * TAU * dt;
-    if (this._phase > TAU * 1024) this._phase -= TAU * 1024;  // stay in f32 range
-
-    // Amplitude rises with speed but never to nothing: a hanging animal still
-    // sculls. Ranges from a third of `tailAmpFrac` at a drift to all of it at
-    // the committed speed.
-    const drive = clamp01(speed / 120);
-    const amp = L * WAKE_HUNTER_VIEW.tailAmpFrac * (0.34 + 0.66 * drive);
-
-    // The spine curves into the turn as well as banking. `s * s` rather than a
-    // constant so the head stays on the line of flight and the tail is what
-    // swings — a body that bends uniformly reads as a banana being towed.
-    const bendTarget = clamp(
-      -this._yawRate * WAKE_HUNTER_VIEW.bendPerYawRate * L * 0.02, -L * 0.10, L * 0.10);
-    this._bend += (bendTarget - this._bend) * clamp01(dt * 6);
-
-    this._solveSpine(amp);
-    this._deformBody(dt);
-    if (this._eyes.visible) {
-      const [lo, hi] = WAKE_HUNTER_VIEW.eyeOpacity;
-      // Brighter with attention. Not with the chirp: the chirp is a sound and
-      // §10.3 makes it a readout of trail strength, and lighting it would be the
-      // render inventing a second channel the simulation does not emit on.
-      this._eyeMat.opacity = lerp(lo, hi, clamp01(c.attention || 0));
-    }
-  }
-
-  /**
-   * Resolve the spine: lateral offset per ring, and the orthonormal frame each
-   * cross-section is carried in.
-   *
-   * The frame is what keeps the body from shearing. Offsetting rings laterally
-   * without rotating their cross-sections leaves the surface parallel to the
-   * original axis, so a hard-swimming animal looks like a stack of coins pushed
-   * over rather than like a body bending.
-   */
-  _solveSpine(amp) {
-    const k = TAU * WAKE_HUNTER_VIEW.waveCount;
-    const dz = -this.L / (RINGS - 1);      // negative: rings run head to tail
-    for (let i = 0; i < RINGS; i++) {
-      const s = i / (RINGS - 1);
-      // s^1.9 — the carangiform envelope. The head is held still and the wave
-      // grows aft; a linear envelope swings the nose and looks like an eel.
-      const env = Math.pow(s, 1.9);
-      this._spX[i] = amp * env * Math.sin(this._phase - k * s) + this._bend * s * s;
-      this._spZ[i] = this._spineZ(i);
-    }
-    for (let i = 0; i < RINGS; i++) {
-      const a = Math.max(0, i - 1), b = Math.min(RINGS - 1, i + 1);
-      const dLat = (this._spX[b] - this._spX[a]) / (b - a);
-      const n = Math.hypot(dLat, dz) || 1;
-      // Headward tangent and the side vector. At rest: forward (0,0,1), side
-      // (1,0,0).
-      this._sFx[i] = -dLat / n; this._sFz[i] = -dz / n;
-      this._sSx[i] = -dz / n;   this._sSz[i] = dLat / n;
-    }
-  }
-
-  _deformBody(dt) {
-    const m = this._meta;
-    const arr = this._pos.array;
-    const c = this.creature;
-
-    // Pectoral beat: same clock as the body, a quarter cycle behind, so the fins
-    // look driven by the same animal rather than by a second timer. Amplitude
-    // falls off with speed — a fish at full sprint pins its pectorals flat
-    // against the body, and that pinning is itself a speed cue.
-    const finBeat = Math.sin(this._phase * 0.5 - Math.PI * 0.5)
-      * (0.30 - 0.20 * clamp01((c.speed || 0) / 120)) - 0.10;
-    const cf = Math.cos(finBeat), sf = Math.sin(finBeat);
-
-    // Filament sweep: rate and amplitude both rise with the scent. §10.3 makes
-    // `trailExcess` the readout the audio already uses; this is the same number
-    // shown rather than heard, so the two cannot disagree.
-    const scent = clamp01(c.trailExcess || 0);
-    this._barbelPhase += dt * TAU * (0.5 + 2.6 * scent);
-    const bAmp = this.L * (0.010 + 0.030 * scent);
-
-    for (let v = 0; v < m.count; v++) {
-      const r = m.ring[v];
-      let lx = m.lx[v], ly = m.ly[v], lz = m.lz[v];
-      const kind = m.kind[v];
-
-      if (kind === 1) {
-        // Pectoral: rotate the blade about the body axis by ±the beat angle.
-        // Mirrored by side, so both fins rise and fall together — rotating both
-        // the same way would roll the animal instead of flapping it.
-        const sa = m.side[v] > 0 ? sf : -sf;   // cos is even, sin is odd
-        const nx = lx * cf - ly * sa;
-        const ny = lx * sa + ly * cf;
-        lx = nx; ly = ny;
-      } else if (kind === 2) {
-        // Caudal: it is attached at the tail tip, which the wave has already
-        // moved, and it lags the tip by about a fifth of a cycle. That lag is
-        // the whole reason a fish tail looks like it is pushing water rather
-        // than waving; without it the tail is a rigid flag on the end.
-        const lag = Math.sin(this._phase - TAU * WAKE_HUNTER_VIEW.waveCount - 1.1);
-        const sweep = lag * this.L * 0.045 * m.span[v];
-        lx += sweep;
-      } else if (kind === 3) {
-        const s = Math.sin(this._barbelPhase + m.side[v] * 0.9 - m.span[v] * 3.4);
-        lx += s * bAmp * m.span[v];
-        ly -= Math.abs(s) * bAmp * 0.35 * m.span[v];
-      }
-
-      // Place the local point in the ring's frame. `ly` is world-up in the
-      // creature's own space: these animals bend sideways, never vertically, so
-      // the frame has no roll term and does not need one.
-      const o = v * 3;
-      arr[o]     = this._spX[r] + lx * this._sSx[r] + lz * this._sFx[r];
-      arr[o + 1] = ly;
-      arr[o + 2] = this._spZ[r] + lx * this._sSz[r] + lz * this._sFz[r];
-    }
-    this._pos.needsUpdate = true;
-  }
-
-  /**
-   * The tell, per frame: eleven uniforms and no geometry work at all.
-   *
-   * Everything that used to be a vertex write is now `uScroll`. The sleeve is
-   * static and the disturbance moves through it, which is the right way round —
-   * the medium is not carried along by the animal, it is left behind by it.
-   */
-  _updateTell(dt, drive, ctx) {
-    const [s0, s1] = WAKE_HUNTER_VIEW.tellSpeedRange;
-    const strength = clamp01(((this.creature.speed || 0) - s0) / Math.max(s1 - s0, 1))
-      * WAKE_HUNTER_VIEW.tellAmplitude;
-
-    // Aft-streaming rate, in feature-lengths per second. Fast: a slow scroll
-    // makes the disturbance look attached to the animal instead of passed
-    // through by it. Wrapped well inside float32's exact-integer range, because
-    // this feeds a noise lookup and a coordinate that has grown past about 2^22
-    // quantises into visible stair-steps after twenty minutes of flying.
-    this._tellScroll += dt * (0.25 + 1.15 * drive);
-    if (this._tellScroll > 4096) this._tellScroll -= 4096;
-
-    const clouds = ctx && ctx.clouds;
-    const rt = clouds && clouds.cloudRT;
-    const cu = clouds && clouds.compositeUniforms;
-    const sky = clouds && clouds.sky;
-    // No march buffer, no reconstruction, no tell. Drawing one anyway would mean
-    // inventing a background, and inventing a background is the entire defect
-    // this rewrite removed.
-    this._tell.visible = strength > 0.004 && !!(rt && cu && sky);
-    if (!this._tell.visible) return;
-
-    const u = this._tellMat.uniforms;
-    u.uStrength.value = strength;
-    u.uScroll.value = this._tellScroll;
-    u.uCloud.value = rt.texture;
-    u.uCloudTexel.value.set(1 / rt.width, 1 / rt.height);
-    // The camera basis that produced the buffer, which is *last* frame's: the
-    // scene pass runs before the march, so `compositeUniforms` still holds the
-    // values written after the previous scene render. Taking this frame's camera
-    // instead would look correct while standing still and smear the whole
-    // reconstruction sideways the moment the player turned.
-    u.uPrevFwd.value.copy(cu.uCamFwd.value);
-    u.uPrevRight.value.copy(cu.uCamRight.value);
-    u.uPrevUp.value.copy(cu.uCamUp.value);
-    u.uPrevTanHalf.value.copy(cu.uTanHalf.value);
-    u.uAerialK.value = cu.uAerialK.value;
-    // Everything the fragment needs to work out where the march would have
-    // stopped, taken from the march's own uniforms rather than restated. If the
-    // slab or the range ever move, this moves with them; a copy of the numbers
-    // here would be a second opinion about where the weather is.
-    const mu = clouds.marchUniforms;
-    u.uSlab.value.set(mu.uLayer.value.x, mu.uLayer.value.y, mu.uMaxDist.value);
-    u.uClipNF.value.copy(cu.uClip.value);
-    // The sky the composite would have drawn here. Read from the luminaries
-    // rather than authored, for the same reason the old tint was: a colour
-    // written down in this file is a second opinion about the light, and
-    // `sky.js` exists to end second opinions.
-    u.uSkyZenith.value.copy(sky.skyZenith);
-    u.uSkyHorizon.value.copy(sky.skyHorizon);
-    u.uSkyGround.value.copy(sky.skyGround);
-    u.uHaze.value.copy(sky.haze);
-  }
-
-  /**
-   * Free what this view owns and nothing else.
-   *
-   * The base class disposes every material it finds, which would take the shared
-   * body material with it and leave every other Wake Hunter on screen drawing
-   * with a disposed program the moment one of them is culled. Only materials
-   * this view made are marked `owned`.
-   */
-  dispose() {
-    this.object3D.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
-      for (const mm of mats) if (mm.userData && mm.userData.owned) mm.dispose();
-    });
-  }
+  /** Geometry is the pack's. Only the material is ours. */
+  dispose() { if (this.material) this.material.dispose(); }
 }
 
-/** Factory, in the shape `CreatureRenderer.register` wants. */
-export function createWakeHunterView(creature, opts) {
-  return new WakeHunterView(creature, opts);
-}
+/** For the simulation, the tests and anything placing a camera. */
+export const WAKE_HUNTER_BODY = { length: BODY, nose: SHOULDER, halfSpan: 16 };

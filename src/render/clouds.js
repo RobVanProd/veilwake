@@ -7,6 +7,7 @@
 //   clouds.renderFrame(renderer, scene, camera); // replaces renderer.render(...)
 //
 //   clouds.densityAt(x, y, z)          density in [0,1] at a world point
+//   clouds.vapourAround(x, y, z)       the same for a ship, which stands in a hole
 //   clouds.flowAt(x, y, z, out)        air velocity in m/s, plus turbulence
 //   clouds.transmittance(a, b)         line-of-sight through the field, [0,1]
 //   clouds.concealmentAt(x, y, z)      how hidden something at that point is
@@ -43,9 +44,11 @@
 import * as THREE from 'three';
 import { makeShapeVolume, makeDetailVolume, makeWeatherMap, makeBlueNoiseTile, sample2D, sample3D } from './noise.js';
 import { FULLSCREEN_VERT, MARCH_FRAG, COMPOSITE_FRAG, PROBE_FRAG } from './shaders/cloud.glsl.js';
+import { CarveVolume, CARVE } from './carve.js';
 import { LightRegistry, MAX_MARCH_LIGHTS, lightningCell } from './lights.js';
+import { FramePipeline } from './pipeline.js';
 import { Luminaries, MEDIUM_ALBEDO } from './sky.js';
-import { clamp01, lerp, smoothstep } from '../core/math.js';
+import { clamp, clamp01, lerp, smoothstep } from '../core/math.js';
 import { seedFrom } from '../core/rng.js';
 
 // ---------------------------------------------------------------------------
@@ -65,7 +68,10 @@ export const CLOUD = {
   LAYER_TOP: 2600,
   SHAPE_PERIOD: 4096,
   DETAIL_PERIOD: 256,
-  WEATHER_PERIOD: 65536,
+  // The billows: the detail volume again at a quarter of the body's tile, which
+  // is what puts anything between 256 m and 64.
+  LOBE_PERIOD: 1024, LOBE: 0.45,
+  WEATHER_PERIOD: 32768,
   ORIGIN_QUANTUM: 65536,
   STORM_GRID: 8192,
 };
@@ -86,6 +92,14 @@ const WIND = {
   detail: { x: 19.0, y: 2.40, z: -8.2 },
 };
 
+/** The average of a volume's four channels, 0..1. */
+function meanOf(v) {
+  const s = [0, 0, 0, 0], d = v.data;
+  for (let i = 0; i < d.length; i += 4) { s[0] += d[i]; s[1] += d[i + 1]; s[2] += d[i + 2]; s[3] += d[i + 3]; }
+  const k = 4 / d.length / 255;
+  return new THREE.Vector4(s[0] * k, s[1] * k, s[2] * k, s[3] * k);
+}
+
 /**
  * Quality presets.
  *
@@ -104,13 +118,13 @@ const WIND = {
  * difference visible nowhere.
  */
 export const CLOUD_QUALITY = {
-  low:    { scale: 0.42, steps: 120, lightSteps: 3,  msOctaves: 2, maxDist: 15000, minStep: 26, growth: 0.055, maxStep: 240, coarseMin: 110, coarseMax: 260, tauCap: 0.45, softK: 0.0044, detailFade: [200, 800],
+  low:    { scale: 0.42, steps: 120, lightSteps: 3,  msOctaves: 2, maxDist: 15000, minStep: 26, growth: 0.038, stride: 0.1375, maxStep: 240, coarseMin: 110, coarseMax: 260, tauCap: 0.45, softK: 0.0044, detailFade: [200, 800],
             shaftSteps: 4, shadowTaps: 2, shaftStride: [200, 0.080], shaftReach: [180, 3.20], shaftRange: [900, 2200] },
-  medium: { scale: 0.50, steps: 176, lightSteps: 5,  msOctaves: 3, maxDist: 19000, minStep: 19, growth: 0.040, maxStep: 175, coarseMin: 80,  coarseMax: 220, tauCap: 0.34, softK: 0.0036, detailFade: [350, 1300],
+  medium: { scale: 0.50, steps: 176, lightSteps: 5,  msOctaves: 4, maxDist: 19000, minStep: 19, growth: 0.025, stride: 0.10, maxStep: 175, coarseMin: 80,  coarseMax: 220, tauCap: 0.34, softK: 0.0036, detailFade: [350, 1300],
             shaftSteps: 6, shadowTaps: 3, shaftStride: [120, 0.060], shaftReach: [110, 2.10], shaftRange: [1200, 3000] },
-  high:   { scale: 0.50, steps: 256, lightSteps: 8,  msOctaves: 3, maxDist: 24000, minStep: 13, growth: 0.030, maxStep: 130, coarseMin: 55,  coarseMax: 175, tauCap: 0.24, softK: 0.0030, detailFade: [500, 2000],
+  high:   { scale: 0.50, steps: 300, lightSteps: 8,  msOctaves: 4, maxDist: 24000, minStep: 13, growth: 0.016, stride: 0.075, maxStep: 130, coarseMin: 55,  coarseMax: 175, tauCap: 0.24, softK: 0.0030, detailFade: [500, 2000],
             shaftSteps: 7, shadowTaps: 3, shaftStride: [68,  0.045], shaftReach: [78,  1.95], shaftRange: [1600, 4000] },
-  ultra:  { scale: 0.66, steps: 384, lightSteps: 10, msOctaves: 3, maxDist: 30000, minStep: 9,  growth: 0.022, maxStep: 95,  coarseMin: 36,  coarseMax: 130, tauCap: 0.20, softK: 0.0024, detailFade: [800, 3200],
+  ultra:  { scale: 0.66, steps: 384, lightSteps: 10, msOctaves: 4, maxDist: 30000, minStep: 9,  growth: 0.012, stride: 0.055, maxStep: 95,  coarseMin: 36,  coarseMax: 130, tauCap: 0.20, softK: 0.0024, detailFade: [800, 3200],
             shaftSteps: 9, shadowTaps: 4, shaftStride: [52, 0.035], shaftReach: [45,  1.72], shaftRange: [2000, 5000] },
 };
 
@@ -199,6 +213,23 @@ const TAU = 6.28318530718;
 // stop being.
 // ---------------------------------------------------------------------------
 
+/** Mirror of the lookup offset in vw_weather. */
+const WARP = { x: 0, z: 0 };
+function weatherWarp(px, py, pz) {
+  WARP.x = 230 * Math.sin(py * 0.0035 + pz * 0.00115048544) + 105 * Math.sin(py * 0.0083 + px * 0.00278033981 + 2.1);
+  WARP.z = 230 * Math.sin(py * 0.0031 + px * 0.00105461165 + 1.3) + 105 * Math.sin(py * 0.0077 + pz * 0.00297208738);
+  return WARP;
+}
+
+/** Scratch for _hole. */
+const HOLE = { x: 0, y: 0 };
+
+/** Mirrors of vw_carveKeep and vw_carvePile. */
+function carveKeep(hole, n, puff) {
+  return 1 - smoothstep(0.36, 0.60, hole + clamp((n - 0.5) * 1.0 - puff * 3.0, -0.31, 0.60) * smoothstep(0, 0.30, hole));
+}
+const carvePile = (pile, puff) => 1 + Math.min(pile, 0.5) * 2.2 * clamp(1 + puff * 7, 0, 2);
+
 const remapG = (v, lo, hi) => clamp01((v - lo) / Math.max(hi - lo, 1e-5));
 
 function heightGradient(h, form) {
@@ -212,7 +243,7 @@ function heightGradient(h, form) {
 // ---------------------------------------------------------------------------
 
 export class CloudSystem {
-  constructor({ renderer, seed = 'veilwake', quality = 'high', shapeSize = 64, detailSize = 32, weatherSize = 128 } = {}) {
+  constructor({ renderer, seed = 'veilwake', quality = 'high', shapeSize = 128, detailSize = 64, weatherSize = 384 } = {}) {
     const s = typeof seed === 'string' ? seedFrom(seed) : (seed | 0);
     this.seed = s;
 
@@ -311,8 +342,10 @@ export class CloudSystem {
     // is still live — the clear air between masses is what makes them
     // monumental, and at -1.10 a third of the sky is still open.
     this.coverageGain = 2.60;
-    this.coverageBias = -1.10;
-    this.erosion = 0.44;
+    this.coverageBias = -0.80;
+    this.erosion = 0.52;
+    /** Coverage lost from the base of the layer to its top. */
+    this.dome = 0.8;
     this.densityScale = 1.0;
 
     // Every value the density function needs, in one place, in plain numbers.
@@ -331,6 +364,7 @@ export class CloudSystem {
       covGain: this.coverageGain,
       covBias: this.coverageBias,
       erosion: this.erosion,
+      dome: this.dome,
       densityScale: this.densityScale,
     };
 
@@ -382,7 +416,7 @@ export class CloudSystem {
     // enough for a beam to read without every open-sky frame turning into a dust
     // storm, so the three are tuned together and moving one alone will not work.
     this.shaft = {
-      mist: 1.0, sun: 5.0, phaseG: 0.58, local: 45.0, farShadow: 0.30,
+      mist: 1.0, sun: 5.0, phaseG: 0.58, local: 70.0, farShadow: 0.30,
       sigma: 0.045, floor: 0.10, densGain: 14.0,
     };
 
@@ -401,14 +435,15 @@ export class CloudSystem {
     this.sky = new Luminaries({ seed: s });
 
     /**
-     * CorridorFields to carve out of the field. The game pushes the creatures'
-     * own fields here; nothing is copied, so a corridor ages and refills in the
-     * picture exactly as it does in the creature's senses.
+     * Every hole in the sky, whoever made it. See carve.js.
+     *
+     * `corridors` are the creatures' own CorridorFields, pushed here by the game;
+     * their new segments are bored into the volume by `syncCorridors`. The ship's
+     * wake and the director's old bores write to the volume directly.
      */
+    this.carve = new CarveVolume();
     this.corridors = [];
-    this._corridorData = null;
-    this._corridorCount = 0;
-    this._corridorRadius = 150;
+    this._bored = new WeakMap();
 
     this.storms = [];
     for (let i = 0; i < 4; i++) {
@@ -433,6 +468,9 @@ export class CloudSystem {
     this._v2 = new THREE.Vector2();
     this._v3 = new THREE.Vector3();
     this._camPos = new THREE.Vector3();
+    this._mass = { x: 0, y: 0, z: 0 };
+    this._massA = { x: 0, y: 0, z: 0 };
+    this._massB = { x: 0, y: 0, z: 0 };
 
     this._buildTextures();
     this._buildPasses(renderer, quality);
@@ -499,9 +537,17 @@ export class CloudSystem {
       uCoverage: { value: new THREE.Vector2() },
       uErosion: { value: new THREE.Vector2() },
       uDensityScale: { value: 1 },
-      uCorridor: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) },
-      uCorridorCount: { value: 0 },
-      uCorridorRadius: { value: 150 },
+      uLobe: { value: new THREE.Vector2(CLOUD.LOBE, 1 / CLOUD.LOBE_PERIOD) },
+      uDetailMean: { value: meanOf(this.detail) },
+      uMicro: { value: 0.75 },
+      uCarve: { value: this.carve.createTexture(THREE) },
+      uCarveCentre: { value: new THREE.Vector3() },
+      uCarveHalf: { value: new THREE.Vector3(CARVE.PX / 2 - 205, CARVE.PY / 2 - 205, CARVE.PZ / 2 - 205) },
+      uCarvePeriodInv: { value: new THREE.Vector3(1 / CARVE.PX, 1 / CARVE.PY, 1 / CARVE.PZ) },
+      uCarveOn: { value: 0 },
+      uBillowOn: { value: 0 },
+      uBillowCentre: { value: new THREE.Vector3() },
+      uBillowHalf: { value: new THREE.Vector3() },
     };
 
     this.marchUniforms = {
@@ -518,6 +564,8 @@ export class CloudSystem {
       uMaxDist: { value: 24000 },
       uStepRange: { value: new THREE.Vector4(10, 0.03, 260, 45) },
       uSoftK: { value: 0.0021 },
+      uEntry: { value: 0.30 },
+      uStride: { value: 0.075 },
       uTauCap: { value: 0.8 },
       uCoarseMax: { value: 180 },
       uDetailFade: { value: new THREE.Vector2(700, 3400) },
@@ -525,6 +573,7 @@ export class CloudSystem {
       uSunColor: { value: c3(P.sun) },
       uAmbTop: { value: c3(P.ambientTop) },
       uAmbBottom: { value: c3(P.ambientBottom) },
+      uCavity: { value: new THREE.Vector2(0.34, 3.6) },
       uDeepTint: { value: c3(P.deepTint) },
       uHazeColor: { value: c3(P.haze) },
       uPhase: { value: new THREE.Vector2(0.68, -0.25) },
@@ -541,7 +590,10 @@ export class CloudSystem {
       // *warmer* than the light, which inverts the palette.
       uSigmaT: { value: 0.16 },
       uPowder: { value: 0.75 },
-      uAerialK: { value: 9.0e-5 },
+      // A mean free path of seventeen kilometres. At eleven, anything past three
+      // was a cut-out: one flat tone with a bright edge. `shaft.local` moves with
+      // this the other way, so that a lamp's beam stays as bright as it was.
+      uAerialK: { value: 5.8e-5 },
       uLightStep: { value: 42 },
       uLightFar: { value: 2400 },
       // Growth per step, and how fast the shadow cone widens with distance. The
@@ -563,8 +615,8 @@ export class CloudSystem {
       uLightPar: { value: vec4Array(MAX_MARCH_LIGHTS) },
       // A light contributing less than this to a sample does not get an
       // occlusion march. Set against the scale of the palette, where a lit cloud
-      // face is around 1.0, so this is roughly "two per cent of nothing".
-      uLightCutoff: { value: 0.02 },
+      // face is around 1.0; it is compared after `shaft.local`, and moves with it.
+      uLightCutoff: { value: 0.031 },
       // One local-light sub-sample per 14 m of mist span. Set against the width
       // of a beam rather than against anything about the march: a lamp cone at
       // a hundred metres is some tens of metres across, and a stride that steps
@@ -574,6 +626,7 @@ export class CloudSystem {
     };
 
     this.compositeUniforms = {
+      uHeat: { value: 0 },
       uScene: { value: null },
       uCloud: { value: null },
       uDepth: { value: null },
@@ -590,9 +643,6 @@ export class CloudSystem {
       uSkyGround: { value: c3(P.skyGround) },
       uHazeColor: this.marchUniforms.uHazeColor,
       uAerialK: this.marchUniforms.uAerialK,
-      uBlueNoise: { value: this.blueTex },
-      uExposure: { value: 1 },
-      uDitherPhase: { value: 0 },
     };
 
     this.compositeMat = new THREE.ShaderMaterial({
@@ -611,6 +661,8 @@ export class CloudSystem {
     this._quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
     this.setQuality(quality);
+    /** Everything after the march. See pipeline.js. */
+    this.pipeline = new FramePipeline(this);
   }
 
   /** Rebuilds the march program. Costs a shader compile, so it is not something
@@ -641,11 +693,11 @@ export class CloudSystem {
     this.marchUniforms.uStepRange.value.set(q.minStep, q.growth, q.maxStep, q.coarseMin);
     this.marchUniforms.uSoftK.value = q.softK;
     this.marchUniforms.uTauCap.value = q.tauCap;
+    this.marchUniforms.uStride.value = q.stride;
     this.marchUniforms.uCoarseMax.value = q.coarseMax;
     this.marchUniforms.uDetailFade.value.set(q.detailFade[0], q.detailFade[1]);
     this.marchUniforms.uShaftStep.value.set(q.shaftReach[0], q.shaftReach[1], q.shaftStride[0], q.shaftStride[1]);
     this._writeShaftUniforms();
-    this._targetsDirty = true;
     return this;
   }
 
@@ -660,61 +712,6 @@ export class CloudSystem {
     this.marchUniforms.uShaftSigma.value = s.sigma;
     this.marchUniforms.uShaftFloor.value = s.floor;
     this.marchUniforms.uShaftDensGain.value = s.densGain;
-  }
-
-  _ensureTargets(renderer) {
-    const size = renderer.getDrawingBufferSize(this._v2);
-    const w = Math.max(1, size.x | 0);
-    const h = Math.max(1, size.y | 0);
-    const hw = Math.max(1, Math.round(w * this.preset.scale));
-    const hh = Math.max(1, Math.round(h * this.preset.scale));
-
-    if (this.sceneRT && this.sceneRT.width === w && this.sceneRT.height === h &&
-        this.cloudRT && this.cloudRT.width === hw && this.cloudRT.height === hh && !this._targetsDirty) {
-      return;
-    }
-    this._targetsDirty = false;
-
-    if (!this.sceneRT || this.sceneRT.width !== w || this.sceneRT.height !== h) {
-      if (this.sceneRT) { this.sceneRT.depthTexture.dispose(); this.sceneRT.dispose(); }
-      const depth = new THREE.DepthTexture(w, h);
-      depth.type = THREE.UnsignedIntType;
-      depth.format = THREE.DepthFormat;
-      depth.minFilter = THREE.NearestFilter;
-      depth.magFilter = THREE.NearestFilter;
-      // Half float, not byte. The scene is composited against clouds in linear
-      // HDR and then tone mapped once at the end; an 8-bit intermediate would
-      // clip the ship's lights before the cloud in front of them was applied.
-      this.sceneRT = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
-        format: THREE.RGBAFormat,
-        colorSpace: THREE.LinearSRGBColorSpace,
-        depthBuffer: true,
-        stencilBuffer: false,
-        depthTexture: depth,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      });
-    }
-
-    if (!this.cloudRT || this.cloudRT.width !== hw || this.cloudRT.height !== hh) {
-      if (this.cloudRT) this.cloudRT.dispose();
-      this.cloudRT = new THREE.WebGLRenderTarget(hw, hh, {
-        type: THREE.HalfFloatType,
-        format: THREE.RGBAFormat,
-        colorSpace: THREE.LinearSRGBColorSpace,
-        depthBuffer: false,
-        stencilBuffer: false,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      });
-    }
-
-    this.marchUniforms.uDepthStride.value.set(w / hw, h / hh);
-    this.marchUniforms.uDepth.value = this.sceneRT.depthTexture;
-    this.compositeUniforms.uDepth.value = this.sceneRT.depthTexture;
-    this.compositeUniforms.uScene.value = this.sceneRT.texture;
-    this.compositeUniforms.uCloud.value = this.cloudRT.texture;
   }
 
   // -------------------------------------------------------------------------
@@ -743,10 +740,11 @@ export class CloudSystem {
     if (camera) {
       camera.getWorldPosition(this._camPos);
       this._recentre(this._camPos);
-      // After recentring, so the segments are packed against the origin the
-      // march will actually use this frame.
-      this._packCorridors(this._camPos.x, this._camPos.y, this._camPos.z);
+      const m = this.toMass(this._camPos, this._mass);
+      this.carve.recentre(m.x, m.y, m.z);
     }
+    this.syncCorridors();
+    this.carve.step(t);
 
     // Wrap each advection to its own period. The field is periodic, so a wrapped
     // offset samples the identical point — and the offset never grows, so it
@@ -769,6 +767,7 @@ export class CloudSystem {
     f.covGain = this.coverageGain;
     f.covBias = this.coverageBias;
     f.erosion = this.erosion;
+    f.dome = this.dome;
     f.densityScale = this.densityScale;
 
     this._updateStorms(t);
@@ -891,45 +890,7 @@ export class CloudSystem {
    */
   renderFrame(renderer, scene, camera) {
     if (!this.enabled) { renderer.render(scene, camera); return; }
-
-    this._ensureTargets(renderer);
-    const prevTarget = renderer.getRenderTarget();
-    const prevAutoReset = renderer.info.autoReset;
-    renderer.info.autoReset = false;
-    renderer.info.reset();
-
-    // The scene goes to a linear HDR buffer with no tone mapping — three only
-    // applies tone mapping and the output transfer when drawing to the canvas,
-    // which is exactly what is wanted here, because the blend with the clouds
-    // has to happen in linear light and be tone mapped once, afterwards.
-    renderer.setRenderTarget(this.sceneRT);
-    renderer.render(scene, camera);
-
-    this._writeCameraUniforms(camera, renderer);
-
-    renderer.setRenderTarget(this.cloudRT);
-    if (this.volumetric) {
-      // Optional GPU timer around the march alone. Present in the hot path
-      // because the only honest way to report what the volumetric costs is to
-      // measure the volumetric, and a separate instrumented copy of this
-      // function would drift from the one that actually runs.
-      const q = this._beginGpuQuery(renderer, 'march');
-      this._quad.material = this.marchMat;
-      renderer.render(this._quadScene, this._quadCam);
-      this._endGpuQuery(renderer, q);
-    } else {
-      // Fully transparent cloud buffer: the composite still runs, so the delta
-      // against a normal frame is the march and nothing else.
-      renderer.setClearColor(0x000000, 1);
-      renderer.clear(true, false, false);
-    }
-
-    renderer.setRenderTarget(prevTarget);
-    this.compositeUniforms.uExposure.value = renderer.toneMappingExposure * this.exposure;
-    this._quad.material = this.compositeMat;
-    renderer.render(this._quadScene, this._quadCam);
-
-    renderer.info.autoReset = prevAutoReset;
+    this.pipeline.render(renderer, scene, camera, { march: this.volumetric });
   }
 
   /**
@@ -950,8 +911,17 @@ export class CloudSystem {
     u.uWeatherAdvect.value.set(f.weatherAdvect[0], 0, f.weatherAdvect[2]);
     u.uBreath.value.set(f.breath[0], f.breath[1], f.breath[2], f.breath[3]);
     u.uCoverage.value.set(f.covGain, f.covBias);
-    u.uErosion.value.set(f.erosion, 0);
+    u.uErosion.value.set(f.erosion, f.dome);
     u.uDensityScale.value = f.densityScale;
+    const c = this._carveCentre();
+    u.uCarveCentre.value.set(c.x, c.y, c.z);
+    u.uCarveOn.value = this.carve.live.length > 0 ? 1 : 0;
+    u.uBillowOn.value = this.carve.billowing ? 1 : 0;
+    if (this.carve.billowing) {
+      const b = u.uBillowCentre.value;
+      this.carve.billowBox(b, u.uBillowHalf.value);
+      b.x -= WIND.shape.x * this.time + this.origin.x; b.y -= WIND.shape.y * this.time + this.origin.y; b.z -= WIND.shape.z * this.time + this.origin.z;
+    }
   }
 
   _writeCameraUniforms(camera, renderer) {
@@ -972,13 +942,13 @@ export class CloudSystem {
     u.uSunDir.value.copy(this.sun).normalize();
 
     this._writeFieldUniforms();
+    this.carve.flush(renderer);
 
     // Jitter and dither phases are functions of simulation time, never of a
     // frame counter. Two captures seeked to the same time have to produce the
     // same bytes or the evidence is worthless.
     const frameIndex = Math.floor(this.time * 60);
     u.uJitter.value = (frameIndex * 0.6180339887) % 1;
-    this.compositeUniforms.uDitherPhase.value = (frameIndex * 0.7548776662) % 1;
 
     this._writeShaftUniforms();
     // Chosen here rather than in update(), because which lights are worth
@@ -1009,7 +979,8 @@ export class CloudSystem {
     const S = this._scratchS, W = this._scratchW, D = this._scratchD;
 
     const h = clamp01((py - f.layerBase) * f.invThickness);
-    sample2D(this.weather, (px + f.weatherAdvect[0]) * f.invWeather, (pz + f.weatherAdvect[2]) * f.invWeather, W);
+    const q = weatherWarp(px, py, pz);
+    sample2D(this.weather, (px + q.x + f.weatherAdvect[0]) * f.invWeather, (pz + q.z + f.weatherAdvect[2]) * f.invWeather, W);
     sample3D(this.shape,
       (px + f.shapeAdvect[0]) * f.invShape,
       (py + f.shapeAdvect[1]) * f.invShape,
@@ -1018,17 +989,39 @@ export class CloudSystem {
     const breath = Math.sin(TAU * (S[3] * 1.7 + f.breath[0])) * f.breath[2]
                  + Math.sin(TAU * (S[2] * 2.3 - f.breath[1])) * f.breath[3];
 
-    const coverage = clamp01(W[0] * f.covGain + f.covBias + breath);
-    if (coverage <= 0.001) return 0;
+    const coverage = clamp01(W[0] * f.covGain + f.covBias - f.dome * h + breath);
+    let hole = null, billow = 0;
+    if (this.carve.billowing) { hole = this._hole(px, py, pz); billow = clamp01(hole.y * 2 - 1); }
+    if (coverage <= 0.001 && billow <= 0) return 0;
 
     let wfbm = S[1] * 0.625 + S[2] * 0.25 + S[3] * 0.125;
     wfbm = lerp(wfbm, S[1], clamp01(soft * 1.8));
     const base = remapG(S[0], wfbm * 0.52 - 0.10 - soft, 1.0 + soft);
     const grad = heightGradient(h, W[1]);
 
-    let d = remapG(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35);
+    let d = coverage > 0.001 ? remapG(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0;
+    if (billow > 0) {
+      const inv = this.fieldUniforms.uLobe.value.y * 2, a = f.shapeAdvect;
+      sample3D(this.detail, (py + a[1]) * inv, (pz + a[2]) * inv, (px + a[0]) * inv, D);
+      const held = clamp01((0.70 - (D[0] * 0.50 + D[1] * 0.32 + D[2] * 0.18)) * 2.6);
+      d = Math.max(d, clamp((billow - held * 0.92) * 1.5, 0, 0.58));
+    }
     if (d <= 0) return 0;
-    d *= coverage;
+
+    if (!hole) hole = this._hole(px, py, pz);
+    const holed = hole.x > 0 || hole.y > 0;
+    if (hole.x > 0.92) return 0;
+
+    const lobes = Math.min(detailLod * 4, 1) * this.fieldUniforms.uLobe.value.x;
+    let tear = 0;
+    if (lobes > 0) {
+      const inv = this.fieldUniforms.uLobe.value.y, a = f.shapeAdvect;
+      sample3D(this.detail, (pz + a[2]) * inv, (px + a[0]) * inv, (py + a[1]) * inv, D);
+      const puff = D[0] * 0.50 + D[1] * 0.33 + D[2] * 0.17, m = this.fieldUniforms.uDetailMean.value;
+      tear = puff - (m.x * 0.50 + m.y * 0.33 + m.z * 0.17);
+      d = remapG(d, (1 - puff) * lobes * (1 - smoothstep(0.55, 1, d)), 1);
+      if (d <= 0) return 0;
+    }
 
     if (detailLod > 0) {
       sample3D(this.detail,
@@ -1037,108 +1030,88 @@ export class CloudSystem {
         (pz + f.detailAdvect[2]) * f.invDetail, D);
       let dfbm = D[0] * 0.625 + D[1] * 0.25 + D[2] * 0.125;
       dfbm = lerp(dfbm, D[3], 0.30);
-      const e = lerp(1 - dfbm, dfbm, clamp01(h * 3));
+      if (holed) d *= carveKeep(hole.x, lerp(wfbm, dfbm, Math.min(detailLod, 1)), tear);
+      const e = lerp(dfbm, 1 - dfbm, clamp01(h * 4));
       const k = f.erosion * detailLod * (1 - smoothstep(0.30, 0.85, d)) * (1 - soft * 1.5);
       d = remapG(d, e * Math.max(k, 0), 1.0);
+    } else if (holed) {
+      d *= carveKeep(hole.x, wfbm, tear);
     }
-    return d * f.densityScale * this._carve(px, py, pz);
+    if (hole.y > 0) d = Math.min(d * carvePile(hole.y, tear), 1);
+    return d * f.densityScale;
   }
 
-  /**
-   * The CPU half of the corridor carve. Must stay diffable against `vw_carve`.
-   *
-   * It reads the same packed segment array the shader gets, rather than calling
-   * CorridorField.clearance() directly, precisely so the two cannot drift: if
-   * the GPU is carving from sixteen segments and the CPU from ninety-six, then
-   * navigation, concealment and every creature sense disagree with the picture,
-   * and verifyAgreement() would report it as a rendering bug when it is a
-   * bookkeeping one.
-   */
-  _carve(px, py, pz) {
-    const n = this._corridorCount;
-    if (n === 0) return 1;
-    const a = this._corridorData;
-    const r = this._corridorRadius, r2 = r * r;
-    let worst = 0;
-    for (let i = 0; i < n; i++) {
-      const b = i * 4;
-      const dx = px - a[b], dy = py - a[b + 1], dz = pz - a[b + 2];
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 >= r2) continue;
-      const radial = 1 - smoothstep(0.55, 1.0, Math.sqrt(d2) / r);
-      const v = a[b + 3] * radial;
-      if (v > worst) worst = v;
-    }
-    return 1 - worst;
+  // -------------------------------------------------------------------------
+  // Holes
+  // -------------------------------------------------------------------------
+
+  /** World to the frame the cloud bodies ride in, where holes are stored. */
+  toMass(p, out = { x: 0, y: 0, z: 0 }) {
+    const t = this.time;
+    out.x = p.x + WIND.shape.x * t;
+    out.y = p.y + WIND.shape.y * t;
+    out.z = p.z + WIND.shape.z * t;
+    return out;
   }
 
+  /** The carve window's centre in cloud space, which is what the march masks on. */
+  _carveCentre() {
+    const c = this.carve.centre(this._massA), t = this.time;
+    c.x -= WIND.shape.x * t + this.origin.x;
+    c.y -= WIND.shape.y * t + this.origin.y;
+    c.z -= WIND.shape.z * t + this.origin.z;
+    return c;
+  }
+
+  /** CPU half of vw_hole. Same bytes, same window, same order of operations. */
+  _hole(px, py, pz) {
+    const out = HOLE;
+    out.x = 0; out.y = 0;
+    if (this.carve.live.length === 0) return out;
+    const h = this.fieldUniforms.uCarveHalf.value, c = this._carveCentre();
+    const inside = clamp01(Math.min(h.x - Math.abs(px - c.x), h.y - Math.abs(py - c.y), h.z - Math.abs(pz - c.z)) / 160);
+    if (inside <= 0) return out;
+    const a = this.field.shapeAdvect;
+    const v = this.carve.sample(px + a[0], py + a[1], pz + a[2]) - CARVE.NEUTRAL;
+    if (v > 0) out.x = v / CARVE.UNIT * inside; else out.y = -v / CARVE.PILE_UNIT * inside;
+    return out;
+  }
+
+  /** How open a world point is: 0 undisturbed, 1 and up a hole. */
+  holeAt(x, y, z) { return this._hole(x - this.origin.x, y - this.origin.y, z - this.origin.z).x; }
+
   /**
-   * Take the nearest corridor segments from every field and pack them.
-   *
-   * Called once a frame from update(). Bounded at MAX_CORRIDORS because the
-   * carve runs at every density sample in the march — a segment costs one
-   * distance test there, and the cost is linear in the count.
-   *
-   * Nearest-to-camera rather than newest: what matters is what the player can
-   * see, and the oldest segment of a corridor you are flying along is far more
-   * relevant than the newest one of a corridor ten kilometres away.
+   * Bore a tunnel along world points. For the ship, the creatures and any old
+   * hole the director wants the player to come across.
    */
-  _packCorridors(camX, camY, camZ) {
-    const MAX = 16;
-    if (!this._corridorData) {
-      this._corridorData = new Float32Array(MAX * 4);
-      this._corridorScratch = [];
+  bore(points, opts) {
+    const a = this._massA, b = this._massB;
+    for (let i = 0; i < points.length; i++) {
+      this.toMass(points[Math.max(0, i - 1)], a);
+      this.toMass(points[i], b);
+      this.carve.capsule({ ...a }, { ...b }, opts);
     }
-    const pick = this._corridorScratch;
-    pick.length = 0;
-    this._corridorRadius = 150;
+  }
 
-    for (const field of this.corridors) {
-      if (!field || !field.count) continue;
-      this._corridorRadius = field.radiusM;
-      const cap = field.capacity;
-      for (let i = 0; i < field.count; i++) {
-        const j = (field.head - 1 - i + cap * 2) % cap;
-        const age = (field.now - field.born[j]) / field.lifeSec;
-        if (age >= 1) continue;
-        // `fill` is how much of the carve survives at this age. It has no
-        // spatial term, so folding it in here keeps the shader to one distance
-        // test and a smoothstep per segment.
-        const fill = 1 - smoothstep(field.refillFrom, 1, age);
-        const w = field.strength * fill;
-        if (w <= 0.002) continue;
-        const dx = field.x[j] - camX, dy = field.y[j] - camY, dz = field.z[j] - camZ;
-        pick.push({ d2: dx * dx + dy * dy + dz * dz, x: field.x[j], y: field.y[j], z: field.z[j], w });
+  /** Push up new cloud around a world point. See CarveVolume.billow. */
+  billow(p, opts) { return this.carve.billow(this.toMass(p, this._massA), opts); }
+
+  /** Bore whatever the creatures have carved since the last call. */
+  syncCorridors() {
+    for (const f of this.corridors) {
+      if (!f || !f.count) continue;
+      const was = this._bored.get(f);
+      const seen = Math.max(was && was.epoch === f.epoch ? was.total : 0, f.total - f.capacity);
+      for (let n = seen; n < f.total; n++) {
+        const j = n % f.capacity, i = (n - 1 + f.capacity) % f.capacity;
+        const p = { x: f.x[j], y: f.y[j], z: f.z[j] };
+        // Joined to the previous segment unless the creature lifted in between.
+        const near = n > 0 && Math.hypot(f.x[i] - p.x, f.y[i] - p.y, f.z[i] - p.z) < f.spacingM * 2.5;
+        const from = near ? { x: f.x[i], y: f.y[i], z: f.z[i] } : p;
+        this.bore([from, p], { radius: f.radiusM * 1.14, amount: 2.0, pile: 1.0, lobes: 0.14 });
       }
+      this._bored.set(f, { epoch: f.epoch, total: f.total });
     }
-
-    pick.sort((a, b) => a.d2 - b.d2);
-    const n = Math.min(pick.length, MAX);
-    for (let i = 0; i < n; i++) {
-      const s = pick[i], b = i * 4;
-      // Cloud space: the field stores world points and the march works in the
-      // recentred frame, so the origin comes off here exactly as it does for
-      // the camera.
-      this._corridorData[b] = s.x - this.origin.x;
-      this._corridorData[b + 1] = s.y - this.origin.y;
-      this._corridorData[b + 2] = s.z - this.origin.z;
-      this._corridorData[b + 3] = s.w;
-    }
-    this._corridorCount = n;
-
-    const u = this.marchUniforms;
-    if (u.uCorridor) {
-      for (let i = 0; i < MAX; i++) {
-        const b = i * 4;
-        u.uCorridor.value[i].set(
-          this._corridorData[b], this._corridorData[b + 1],
-          this._corridorData[b + 2], this._corridorData[b + 3],
-        );
-      }
-      u.uCorridorCount.value = n;
-      u.uCorridorRadius.value = this._corridorRadius;
-    }
-    return n;
   }
 
   /**
@@ -1219,17 +1192,31 @@ export class CloudSystem {
   }
 
   /**
-   * How well hidden a point is, in [0, 1]. Local density plus the density of the
-   * shell around it, because sitting in a thin patch with clear air on all sides
-   * hides nothing. Sampled on a fixed pattern so the answer is stable frame to
+   * How thick the vapour round the ship is, in [0, 1].
+   *
+   * Not `densityAt` the ship: that is always zero. A hull under way stands in the
+   * hole it has just made, up to eighty metres across the beam, and anything that
+   * asks about the point itself is told the sky is clear in the middle of a
+   * storm. This looks past the wall of it.
+   */
+  vapourAround(x, y, z) {
+    const R = 110, X = x - this.origin.x, Z = z - this.origin.z;
+    return (this._densityCloud(X + R, y, Z, 0) + this._densityCloud(X - R, y, Z, 0)
+      + this._densityCloud(X, y + R, Z, 0) + this._densityCloud(X, y - R, Z, 0)
+      + this._densityCloud(X, y, Z + R, 0) + this._densityCloud(X, y, Z - R, 0)) / 6;
+  }
+
+  /**
+   * How well hidden a point is, in [0, 1]: the density of the shell around it and
+   * not of the point, which the ship has emptied by being there. Sitting in a
+   * thin patch with clear air on all sides hides nothing. Sampled on a fixed pattern so the answer is stable frame to
    * frame — a concealment value that flickers would make the whole hiding
    * mechanic feel arbitrary.
    */
   concealmentAt(x, y, z) {
     const R = 90;
     const pts = CONCEAL_OFFSETS;
-    let sum = this._densityCloud(x - this.origin.x, y, z - this.origin.z, 0) * 2.0;
-    let wsum = 2.0;
+    let sum = 0, wsum = 0;
     for (let i = 0; i < pts.length; i += 3) {
       sum += this._densityCloud(
         x + pts[i] * R - this.origin.x, y + pts[i + 1] * R, z + pts[i + 2] * R - this.origin.z, 0);
@@ -1261,12 +1248,13 @@ export class CloudSystem {
    * matches the shader" is a comment, and comments do not survive a refactor of
    * the density function.
    */
-  verifyAgreement(renderer, { count = 256, radius = 6000 } = {}) {
+  verifyAgreement(renderer, { count = 256, radius = 6000, around = null } = {}) {
     const gl = renderer.getContext();
     if (!gl.getExtension('EXT_color_buffer_float')) {
       return { ok: false, reason: 'EXT_color_buffer_float unavailable' };
     }
     this._writeFieldUniforms();
+    this.carve.flush(renderer);
 
     const pos = new Float32Array(count * 4);
     let seed = 0x1234567;
@@ -1280,6 +1268,14 @@ export class CloudSystem {
       pos[i * 4 + 0] = (rnd() * 2 - 1) * radius;
       pos[i * 4 + 1] = CLOUD.LAYER_BASE - 200 + rnd() * (CLOUD.LAYER_THICKNESS + 400);
       pos[i * 4 + 2] = (rnd() * 2 - 1) * radius;
+      // A world point to sample tightly around instead. The wide box is right for
+      // the field and useless for a hole: a tunnel is a millionth of its volume,
+      // so agreement measured there says nothing about agreement in here.
+      if (around) {
+        pos[i * 4 + 0] = around.x - this.origin.x + (rnd() * 2 - 1) * radius;
+        pos[i * 4 + 1] = around.y - this.origin.y + (rnd() * 2 - 1) * radius;
+        pos[i * 4 + 2] = around.z - this.origin.z + (rnd() * 2 - 1) * radius;
+      }
       pos[i * 4 + 3] = 1;
     }
 
@@ -1311,7 +1307,7 @@ export class CloudSystem {
     renderer.setRenderTarget(prev);
     this._quad.material = prevMat;
 
-    let maxErr = 0, sumErr = 0, maxBase = 0, cloudy = 0;
+    let maxErr = 0, sumErr = 0, maxBase = 0, cloudy = 0, holed = 0;
     let worst = null;
     for (let i = 0; i < count; i++) {
       const x = pos[i * 4], y = pos[i * 4 + 1], z = pos[i * 4 + 2];
@@ -1320,6 +1316,7 @@ export class CloudSystem {
       const cpuDetail = this._densityCloud(x, y, z, 1);
       const cpuBase = this._densityCloud(x, y, z, 0);
       const gpuDetail = out[i * 4], gpuBase = out[i * 4 + 1];
+      if (this._hole(x, y, z).x > 0) holed++;
       const e = Math.abs(cpuDetail - gpuDetail);
       const eb = Math.abs(cpuBase - gpuBase);
       if (gpuBase > 0.001 || cpuBase > 0.001) cloudy++;
@@ -1336,6 +1333,7 @@ export class CloudSystem {
       ok: maxErr < 0.02,
       count,
       cloudySamples: cloudy,
+      holedSamples: holed,
       maxAbsError: +maxErr.toFixed(5),
       meanAbsError: +(sumErr / count).toFixed(6),
       maxAbsErrorNoDetail: +maxBase.toFixed(5),
@@ -1517,8 +1515,7 @@ export class CloudSystem {
     this.detailTex.dispose();
     this.weatherTex.dispose();
     this.blueTex.dispose();
-    if (this.sceneRT) { this.sceneRT.depthTexture.dispose(); this.sceneRT.dispose(); }
-    if (this.cloudRT) this.cloudRT.dispose();
+    this.pipeline.dispose();
     this.marchMat.dispose();
     this.compositeMat.dispose();
     this._quadGeo.dispose();
