@@ -143,6 +143,14 @@ export function run() {
   const a = attack(COUNTERS['turn hard on the swell'], 3), b = attack(COUNTERS['turn hard on the swell'], 3);
   add('an attack replays exactly', a.lateral === b.lateral && a.warn === b.warn, 'identical', `${f(a.lateral, 6)} and ${f(b.lateral, 6)}`);
 
+  // Boost is what a frightened player presses. It runs off a reserve that used to
+  // refill only with the engines cut, so a minute of ordinary flying left it dead.
+  const left = (throttle, seconds, from = 1) => { const s = new Flight(); s.energy *= from; s.input.throttle = throttle; for (let i = 0; i < seconds * 120; i++) s.step(DT); return s.telemetry().energyFrac; };
+  const cruise = left(0.7, 180), flat = left(1, 60), quiet = left(0.22, 20, 0.1), cut = left(0, 20, 0.1);
+  add('three minutes of cruise leave a boost in hand', cruise > 0.8, '> 80 % of the reserve', `${f(cruise * 100)} %`);
+  add('flat out spends it', flat < 0.06, 'nothing left after a minute', `${f(flat * 100)} %`);
+  add('and going quiet earns it back, faster the quieter', quiet > 0.4 && cut > quiet, '20 s from a tenth full', `${f(quiet * 100)} % at quiet running, ${f(cut * 100)} % cut`);
+
   hunters(add); lantern(add);
   return { pass: results.filter((r) => r.ok).length, fail: results.filter((r) => !r.ok), results };
 }

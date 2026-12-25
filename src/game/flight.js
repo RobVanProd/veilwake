@@ -105,9 +105,9 @@ export const SHIP = {
   // --- energy -------------------------------------------------------------
   energyMax: 100.0,
   energyIdle: 0.35,          // per second, just being switched on
-  energyThrust: 2.4,         // per second at full throttle
+  energyThrust: 2.4,         // per second at full throttle, by its square
   energyBoost: 11.0,
-  energyRecharge: 3.2,       // per second with engines cut
+  energyRecharge: 3.2,       // per second with engines cut, less as they work
 };
 
 const HORIZON_RIGHT = new THREE.Vector3();
@@ -177,11 +177,15 @@ export class Flight {
     this.throttleSmoothed = approach(this.throttleSmoothed, throttle, 5.0, dt);
     this.boostSmoothed = approach(this.boostSmoothed, wantBoost ? 1 : 0, 3.2, dt);
 
-    let drain = SHIP.energyIdle + SHIP.energyThrust * this.throttleSmoothed;
-    if (wantBoost) drain += SHIP.energyBoost;
-    // Engines cut and coasting: the ship recovers. This is what makes drifting a
-    // real tactic rather than merely a slow one.
-    if (throttle < 0.02 && !wantBoost) drain -= SHIP.energyRecharge;
+    // What is left over after the engines goes into the reserve, and the reserve
+    // is the boost. Coasting fills it fastest, cruise at seven tenths holds it,
+    // and flat out spends it, so being quiet is also how you get ready to be
+    // loud. It used to refill only with the engines cut: fifty seconds of cruise
+    // emptied it for good, and no instrument said so, so the one thing you do
+    // when something is coming for you did nothing for most of a run.
+    const work = this.throttleSmoothed * this.throttleSmoothed;
+    let drain = SHIP.energyIdle + SHIP.energyThrust * work;
+    drain += wantBoost ? SHIP.energyBoost : -SHIP.energyRecharge * (1 - work);
     this.energy = clamp(this.energy - drain * dt, 0, SHIP.energyMax);
 
     // --- control authority ------------------------------------------------
