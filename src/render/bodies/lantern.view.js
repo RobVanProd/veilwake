@@ -532,7 +532,7 @@ export class LanternView extends CreatureView {
     this.order = new Uint8Array(MAXN); for (let i = 0; i < MAXN; i++) { this.order[i] = i; this.furl[i] = -1; }
     this.beat = 0; this._at = [0, 0, 0]; this._e = new THREE.Euler(0, 0, 0, 'YXZ'); this._q = new THREE.Quaternion();
     // Its own discharge, for the cloud and for everything else that has a body.
-    const reg = this.opts.clouds && this.opts.clouds.lights;
+    const reg = !this.opts.rehearsal && this.opts.clouds && this.opts.clouds.lights;
     if (reg && reg.add) { this._reg = reg; this._light = reg.add({ key: `creature/${this.creature.id ?? 'lantern'}/flash`, kind: 'omni', color: [0.62, 0.76, 1.0], intensity: 0, radius: 90, priority: 3, signature: false, on: false }); }
   }
 
