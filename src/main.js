@@ -16,6 +16,7 @@ import { Loop } from './core/loop.js';
 import { Rng, seedFrom } from './core/rng.js';
 import { BUDGET } from './core/perf.js';
 import { CloudSystem, CLOUD_PALETTE } from './render/clouds.js';
+import { ShipWake } from './render/carve.js';
 import { shipLamp, thrusterPlume, bioluminescence } from './render/lights.js';
 import { Cockpit } from './game/cockpit.js';
 import { Signature } from './game/signature.js';
@@ -259,6 +260,8 @@ const ship = new Flight({ rng });
 const pad = new Gamepad();
 const controls = new Controls(input, pointer, pad);
 const shipCam = new ShipCamera(camera);
+const shipWake = new ShipWake();
+const MASS = { x: 0, y: 0, z: 0 };
 
 // The slice: what happens, and what makes it happen. Constructed after the ship
 // and controls it reads, and updated last each frame so a beat can advance on
@@ -362,9 +365,14 @@ function update(dt) {
   // The medium pushes back. Turbulence is an acceleration on the body, not
   // screen shake: the player has to fly against it, and the camera shakes only
   // because the ship did.
-  const flow = clouds.flowAt ? clouds.flowAt(ship.position.x, ship.position.y, ship.position.z) : null;
-  const density = clouds.densityAt
-    ? clouds.densityAt(ship.position.x, ship.position.y, ship.position.z) : 0;
+  //
+  // Read a second and a bit ahead of the nose, because that is the air the hull
+  // is about to hit. At the hull itself the answer is now always "clear": the
+  // ship has just pushed that vapour out of the way.
+  const LEAD = 1.35, V = ship.velocity;
+  const ax = ship.position.x + V.x * LEAD, ay = ship.position.y + V.y * LEAD, az = ship.position.z + V.z * LEAD;
+  const flow = clouds.flowAt(ax, ay, az);
+  const density = clouds.densityAt(ax, ay, az);
   if (flow) {
     TURB.set(flow.x, flow.y, flow.z).multiplyScalar(2.4 * (0.25 + density));
     // Vertical coupling is deliberately weaker than horizontal. Convection in a
@@ -387,6 +395,7 @@ function update(dt) {
   }
 
   ship.step(dt);
+  shipWake.update(clouds.carve, clouds.toMass(ship.position, MASS), ship.velocity);
   controls.updateRumble(ship, { electrical: 0, damage: 0 });
   shipCam.update(ship, dt, loop.simTime);
   // After the camera, so the interior is lit for the eye position actually used
@@ -563,7 +572,7 @@ globalThis.GAME = {
   ship, controls, shipCam, input, pointer, pad,
   /** The light registry, so a capture can inspect what was actually lit. */
   lights: clouds.lights,
-  cockpit, systems, signature, creatures, director, captions, views,
+  cockpit, shipWake, systems, signature, creatures, director, captions, views,
   audio, audioEngine, hud, menus,
   /** Where the ship was `ageSec` ago — the sound source, not the ship. */
   shipPositionAt,

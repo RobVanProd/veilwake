@@ -48,13 +48,12 @@ uniform vec2  uCoverage;     // gain, bias
 uniform vec2  uErosion;      // detail strength, unused second slot
 uniform float uDensityScale;
 
-// Corridors: xyz is a segment centre in cloud space, w is how much of the carve
-// survives at this segment's age. Bounded because vw_carve runs at every density
-// sample and its cost is linear in the count; the CPU sends the nearest ones.
-#define MAX_CORRIDORS 16
-uniform vec4  uCorridor[MAX_CORRIDORS];
-uniform int   uCorridorCount;
-uniform float uCorridorRadius;
+// Holes. One volume in mass space holds every one of them; see render/carve.js.
+uniform sampler3D uCarve;
+uniform vec3  uCarveCentre;  // window centre, cloud space
+uniform vec3  uCarveHalf;    // window half extent, metres
+uniform vec3  uCarvePeriodInv;
+uniform float uCarveOn;
 
 const float VW_TAU = 6.28318530718;
 
@@ -117,43 +116,29 @@ bool vw_possible(vec3 p, float soft) {
 // what a properly prefiltered field would give and is roughly a hundred times
 // cheaper. Gameplay queries always pass 0, so the CPU field is the sharp one.
 /**
- * The corridors an enormous thing has pushed through the field.
+ * How much vapour has been pushed out of a point, and how much piled up there.
  *
- * §10.1: the Listener is 240 m long and "carves a corridor of cleared,
- * low-density air" 300 m across that persists for several minutes. The
- * simulation has modelled this from the beginning — the creature's own senses
- * travel further down its corridors, because §2.3's duct test is satisfied by
- * cleared air — but the renderer never carved, so the single best piece of
- * evidence in the game that something enormous went past was invisible. The
- * TRACE beat literally says SOMETHING CAME THROUGH HERE over undisturbed cloud.
- *
- * The maths is corridor.js's clearance(), moved into the march. Only the
- * radial term is computed here: fill, which is how much of the carve survives
- * as the corridor ages and refills, depends on nothing spatial and is folded
- * into w on the CPU. So a segment costs one distance test and a smoothstep.
- *
- * Segments combine by max, never by sum -- two overlapping passes make one
- * corridor, not a hole. A corridor is a place vapour was pushed out of, and
- * pushing twice cannot remove more than all of it.
- *
- * The set is bounded and chosen per frame by distance to the camera, because
- * this runs at every density sample in the march and the cost is linear in it.
+ * x is the hole, 0 undisturbed to 2 freshly bored by something enormous; y is
+ * the displaced vapour heaped against its rim, 0 to 1. The volume is periodic,
+ * so anything outside the window it currently describes is masked: without that
+ * a tunnel at 700 m would show a ghost of itself at 2700.
  */
-float vw_carve(vec3 p) {
-  if (uCorridorCount == 0) return 1.0;
-  float worst = 0.0;
-  for (int i = 0; i < MAX_CORRIDORS; i++) {
-    if (i >= uCorridorCount) break;
-    vec4 c = uCorridor[i];
-    vec3 dv = p - c.xyz;
-    float d2 = dot(dv, dv);
-    if (d2 >= uCorridorRadius * uCorridorRadius) continue;
-    // Soft-edged, and it has to be: a hard wall would make the acoustic
-    // spreading exponent snap between 20 and 12 as a creature crossed it.
-    float radial = 1.0 - smoothstep(0.55, 1.0, sqrt(d2) / uCorridorRadius);
-    worst = max(worst, c.w * radial);
-  }
-  return 1.0 - worst;
+vec2 vw_hole(vec3 p) {
+  if (uCarveOn < 0.5) return vec2(0.0);
+  vec3 e = (uCarveHalf - abs(p - uCarveCentre)) * (1.0 / 160.0);
+  float inside = clamp(min(e.x, min(e.y, e.z)), 0.0, 1.0);
+  if (inside <= 0.0) return vec2(0.0);
+  float v = texture(uCarve, (p + uShapeAdvect) * uCarvePeriodInv).r * 255.0 - 64.0;
+  return vec2(max(v, 0.0) * (1.0 / 95.0), max(-v, 0.0) * (1.0 / 63.0)) * inside;
+}
+
+// What is left of the cloud there. The hole is a threshold on a smooth field
+// displaced by the cloud's own noise, not a multiplier: a multiplier gives a
+// smooth grey tube, and this gives a wall with billows and torn edges, because
+// where the wall *is* is decided by the same noise the cloud is made of.
+float vw_carveKeep(vec2 hole, float n) {
+  float c = hole.x + (n - 0.5) * 0.62 * smoothstep(0.0, 0.30, hole.x);
+  return (1.0 - smoothstep(0.40, 0.56, c)) * (1.0 + hole.y * 1.1);
 }
 
 float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
@@ -185,10 +170,16 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   if (d <= 0.0) return 0.0;
   d *= coverage;
 
+  vec2 hole = vw_hole(p);
+  bool holed = hole.x > 0.0 || hole.y > 0.0;
+  // Nothing displaces a hole deeper than this back into being cloud.
+  if (hole.x > 0.88) return 0.0;
+
   if (detailLod > 0.0) {
     vec4 dt = texture(uDetail, (p + uDetailAdvect) * uPeriodInv.y);
     float dfbm = dt.r * 0.625 + dt.g * 0.25 + dt.b * 0.125;
     dfbm = mix(dfbm, dt.a, 0.30);
+    if (holed) d = min(d * vw_carveKeep(hole, mix(wfbm, dfbm, min(detailLod, 1.0))), 1.0);
     // Inverting the erosion pattern with height gets two silhouettes from one
     // texture: wisps and filaments trailing from the base, cauliflower at the
     // top where the cloud is still building.
@@ -200,9 +191,11 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
     // thinning it produces the filaments it is there for and nothing else.
     float k = uErosion.x * detailLod * (1.0 - smoothstep(0.30, 0.85, d)) * (1.0 - soft * 1.5);
     d = vw_remap(d, e * max(k, 0.0), 1.0);
+  } else if (holed) {
+    d = min(d * vw_carveKeep(hole, wfbm), 1.0);
   }
 
-  return d * uDensityScale * vw_carve(p);
+  return d * uDensityScale;
 }
 `;
 
@@ -235,6 +228,7 @@ uniform vec3  uSunDir;       // toward the sun
 uniform vec3  uSunColor;
 uniform vec3  uAmbTop;
 uniform vec3  uAmbBottom;
+uniform vec2  uCavity;       // ambient floor, and gain where the medium is open
 uniform vec3  uDeepTint;     // colour of light that has scattered several times
 uniform vec3  uHazeColor;
 uniform vec2  uPhase;        // forward g, backward g
@@ -824,6 +818,17 @@ void main() {
     // Ambient falls off with depth into the layer, which is what makes the base
     // of a cloud dark and its top bright without any extra sampling.
     vec3 amb = mix(uAmbBottom, uAmbTop, h) * (0.30 + 0.70 * exp(-(1.0 - h) * 1.7));
+    // How open the medium is around this sample, from two taps: one toward the
+    // eye and up, one straight up. Ambient that ignored its surroundings made the
+    // inside of every cloud one flat colour — nothing in there had a shape,
+    // because nothing in there was darker or lighter than anything else, and a
+    // tunnel bored through it was invisible from inside itself. This is what
+    // draws the wall of a hole: light is where the vapour is not.
+    float oh; vec4 ow;
+    float near = vw_density(p + (vec3(0.0, 0.8, 0.0) - rd) * 26.0, 0.0, soft, oh, ow);
+    float over = vw_density(p + vec3(0.0, 85.0, 0.0), 0.0, soft, oh, ow);
+    float open = exp(-(near * 1.7 + over * 1.1));
+    amb *= uCavity.x + uCavity.y * open;
 
     // The medium has a colour of its own.
     //

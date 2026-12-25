@@ -70,6 +70,9 @@ export class CorridorField {
     this.born = new Float32Array(capacity);
     this.head = 0;
     this.count = 0;
+    /** Segments ever laid. The renderer bores from here; it never rewinds. */
+    this.total = 0;
+    this.epoch = 0;
     this.now = 0;
     this.revision = 0;
 
@@ -95,6 +98,7 @@ export class CorridorField {
     this.x[i] = x; this.y[i] = y; this.z[i] = z; this.born[i] = t;
     this.head = (this.head + 1) % this.capacity;
     if (this.count < this.capacity) this.count++;
+    this.total++;
     l.x = x; l.y = y; l.z = z; l.has = true;
     this.now = t;
     this.revision++;
@@ -168,7 +172,7 @@ export class CorridorField {
     return n;
   }
 
-  reset() { this.head = 0; this.count = 0; this.revision++; this._bb.valid = false; this._last.has = false; }
+  reset() { this.head = 0; this.count = 0; this.total = 0; this.epoch++; this.revision++; this._bb.valid = false; this._last.has = false; }
 }
 
 /**

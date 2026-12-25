@@ -80,7 +80,11 @@ export const LUMINARY = {
     elevation: [0.05, 0.22],
     /** Seconds for a full circuit of the sky. */
     period: 900,
-    phase: 0.0,
+    // Starts already risen. At zero the sin-squared rise put the opening at
+    // midnight: 170 s to half light, against a run of four minutes, so the first
+    // third of the game was a black window. It was recorded as a problem with the
+    // opening geometry; it was the clock.
+    phase: 0.19,
     /** Fraction of the cycle it is above the horizon at all. */
     duty: 0.78,
   },

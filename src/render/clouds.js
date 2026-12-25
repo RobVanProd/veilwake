@@ -43,6 +43,7 @@
 import * as THREE from 'three';
 import { makeShapeVolume, makeDetailVolume, makeWeatherMap, makeBlueNoiseTile, sample2D, sample3D } from './noise.js';
 import { FULLSCREEN_VERT, MARCH_FRAG, COMPOSITE_FRAG, PROBE_FRAG } from './shaders/cloud.glsl.js';
+import { CarveVolume, CARVE } from './carve.js';
 import { LightRegistry, MAX_MARCH_LIGHTS, lightningCell } from './lights.js';
 import { Luminaries, MEDIUM_ALBEDO } from './sky.js';
 import { clamp01, lerp, smoothstep } from '../core/math.js';
@@ -198,6 +199,15 @@ const TAU = 6.28318530718;
 // to be diffable line for line, and verifyAgreement() reports the moment they
 // stop being.
 // ---------------------------------------------------------------------------
+
+/** Scratch for _hole. */
+const HOLE = { x: 0, y: 0 };
+
+/** Mirror of vw_carveKeep. */
+function carveKeep(hole, n) {
+  const c = hole.x + (n - 0.5) * 0.62 * smoothstep(0, 0.30, hole.x);
+  return (1 - smoothstep(0.40, 0.56, c)) * (1 + hole.y * 1.1);
+}
 
 const remapG = (v, lo, hi) => clamp01((v - lo) / Math.max(hi - lo, 1e-5));
 
@@ -401,14 +411,15 @@ export class CloudSystem {
     this.sky = new Luminaries({ seed: s });
 
     /**
-     * CorridorFields to carve out of the field. The game pushes the creatures'
-     * own fields here; nothing is copied, so a corridor ages and refills in the
-     * picture exactly as it does in the creature's senses.
+     * Every hole in the sky, whoever made it. See carve.js.
+     *
+     * `corridors` are the creatures' own CorridorFields, pushed here by the game;
+     * their new segments are bored into the volume by `syncCorridors`. The ship's
+     * wake and the director's old bores write to the volume directly.
      */
+    this.carve = new CarveVolume();
     this.corridors = [];
-    this._corridorData = null;
-    this._corridorCount = 0;
-    this._corridorRadius = 150;
+    this._bored = new WeakMap();
 
     this.storms = [];
     for (let i = 0; i < 4; i++) {
@@ -433,6 +444,9 @@ export class CloudSystem {
     this._v2 = new THREE.Vector2();
     this._v3 = new THREE.Vector3();
     this._camPos = new THREE.Vector3();
+    this._mass = { x: 0, y: 0, z: 0 };
+    this._massA = { x: 0, y: 0, z: 0 };
+    this._massB = { x: 0, y: 0, z: 0 };
 
     this._buildTextures();
     this._buildPasses(renderer, quality);
@@ -499,9 +513,11 @@ export class CloudSystem {
       uCoverage: { value: new THREE.Vector2() },
       uErosion: { value: new THREE.Vector2() },
       uDensityScale: { value: 1 },
-      uCorridor: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) },
-      uCorridorCount: { value: 0 },
-      uCorridorRadius: { value: 150 },
+      uCarve: { value: this.carve.createTexture(THREE) },
+      uCarveCentre: { value: new THREE.Vector3() },
+      uCarveHalf: { value: new THREE.Vector3(CARVE.PX / 2 - 205, CARVE.PY / 2 - 205, CARVE.PZ / 2 - 205) },
+      uCarvePeriodInv: { value: new THREE.Vector3(1 / CARVE.PX, 1 / CARVE.PY, 1 / CARVE.PZ) },
+      uCarveOn: { value: 0 },
     };
 
     this.marchUniforms = {
@@ -525,6 +541,7 @@ export class CloudSystem {
       uSunColor: { value: c3(P.sun) },
       uAmbTop: { value: c3(P.ambientTop) },
       uAmbBottom: { value: c3(P.ambientBottom) },
+      uCavity: { value: new THREE.Vector2(0.42, 2.9) },
       uDeepTint: { value: c3(P.deepTint) },
       uHazeColor: { value: c3(P.haze) },
       uPhase: { value: new THREE.Vector2(0.68, -0.25) },
@@ -743,10 +760,11 @@ export class CloudSystem {
     if (camera) {
       camera.getWorldPosition(this._camPos);
       this._recentre(this._camPos);
-      // After recentring, so the segments are packed against the origin the
-      // march will actually use this frame.
-      this._packCorridors(this._camPos.x, this._camPos.y, this._camPos.z);
+      const m = this.toMass(this._camPos, this._mass);
+      this.carve.recentre(m.x, m.y, m.z);
     }
+    this.syncCorridors();
+    this.carve.step(t);
 
     // Wrap each advection to its own period. The field is periodic, so a wrapped
     // offset samples the identical point — and the offset never grows, so it
@@ -952,6 +970,9 @@ export class CloudSystem {
     u.uCoverage.value.set(f.covGain, f.covBias);
     u.uErosion.value.set(f.erosion, 0);
     u.uDensityScale.value = f.densityScale;
+    const c = this._carveCentre();
+    u.uCarveCentre.value.set(c.x, c.y, c.z);
+    u.uCarveOn.value = this.carve.live.length > 0 ? 1 : 0;
   }
 
   _writeCameraUniforms(camera, renderer) {
@@ -972,6 +993,7 @@ export class CloudSystem {
     u.uSunDir.value.copy(this.sun).normalize();
 
     this._writeFieldUniforms();
+    this.carve.flush(renderer);
 
     // Jitter and dither phases are functions of simulation time, never of a
     // frame counter. Two captures seeked to the same time have to produce the
@@ -1030,6 +1052,10 @@ export class CloudSystem {
     if (d <= 0) return 0;
     d *= coverage;
 
+    const hole = this._hole(px, py, pz);
+    const holed = hole.x > 0 || hole.y > 0;
+    if (hole.x > 0.88) return 0;
+
     if (detailLod > 0) {
       sample3D(this.detail,
         (px + f.detailAdvect[0]) * f.invDetail,
@@ -1037,108 +1063,84 @@ export class CloudSystem {
         (pz + f.detailAdvect[2]) * f.invDetail, D);
       let dfbm = D[0] * 0.625 + D[1] * 0.25 + D[2] * 0.125;
       dfbm = lerp(dfbm, D[3], 0.30);
+      if (holed) d = Math.min(d * carveKeep(hole, lerp(wfbm, dfbm, Math.min(detailLod, 1))), 1);
       const e = lerp(1 - dfbm, dfbm, clamp01(h * 3));
       const k = f.erosion * detailLod * (1 - smoothstep(0.30, 0.85, d)) * (1 - soft * 1.5);
       d = remapG(d, e * Math.max(k, 0), 1.0);
+    } else if (holed) {
+      d = Math.min(d * carveKeep(hole, wfbm), 1);
     }
-    return d * f.densityScale * this._carve(px, py, pz);
+    return d * f.densityScale;
   }
 
-  /**
-   * The CPU half of the corridor carve. Must stay diffable against `vw_carve`.
-   *
-   * It reads the same packed segment array the shader gets, rather than calling
-   * CorridorField.clearance() directly, precisely so the two cannot drift: if
-   * the GPU is carving from sixteen segments and the CPU from ninety-six, then
-   * navigation, concealment and every creature sense disagree with the picture,
-   * and verifyAgreement() would report it as a rendering bug when it is a
-   * bookkeeping one.
-   */
-  _carve(px, py, pz) {
-    const n = this._corridorCount;
-    if (n === 0) return 1;
-    const a = this._corridorData;
-    const r = this._corridorRadius, r2 = r * r;
-    let worst = 0;
-    for (let i = 0; i < n; i++) {
-      const b = i * 4;
-      const dx = px - a[b], dy = py - a[b + 1], dz = pz - a[b + 2];
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 >= r2) continue;
-      const radial = 1 - smoothstep(0.55, 1.0, Math.sqrt(d2) / r);
-      const v = a[b + 3] * radial;
-      if (v > worst) worst = v;
-    }
-    return 1 - worst;
+  // -------------------------------------------------------------------------
+  // Holes
+  // -------------------------------------------------------------------------
+
+  /** World to the frame the cloud bodies ride in, where holes are stored. */
+  toMass(p, out = { x: 0, y: 0, z: 0 }) {
+    const t = this.time;
+    out.x = p.x + WIND.shape.x * t;
+    out.y = p.y + WIND.shape.y * t;
+    out.z = p.z + WIND.shape.z * t;
+    return out;
   }
 
+  /** The carve window's centre in cloud space, which is what the march masks on. */
+  _carveCentre() {
+    const c = this.carve.centre(this._massA), t = this.time;
+    c.x -= WIND.shape.x * t + this.origin.x;
+    c.y -= WIND.shape.y * t + this.origin.y;
+    c.z -= WIND.shape.z * t + this.origin.z;
+    return c;
+  }
+
+  /** CPU half of vw_hole. Same bytes, same window, same order of operations. */
+  _hole(px, py, pz) {
+    const out = HOLE;
+    out.x = 0; out.y = 0;
+    if (this.carve.live.length === 0) return out;
+    const h = this.fieldUniforms.uCarveHalf.value, c = this._carveCentre();
+    const inside = clamp01(Math.min(h.x - Math.abs(px - c.x), h.y - Math.abs(py - c.y), h.z - Math.abs(pz - c.z)) / 160);
+    if (inside <= 0) return out;
+    const a = this.field.shapeAdvect;
+    const v = this.carve.sample(px + a[0], py + a[1], pz + a[2]) - CARVE.NEUTRAL;
+    if (v > 0) out.x = v / CARVE.UNIT * inside; else out.y = -v / CARVE.PILE_UNIT * inside;
+    return out;
+  }
+
+  /** How open a world point is: 0 undisturbed, 1 and up a hole. */
+  holeAt(x, y, z) { return this._hole(x - this.origin.x, y - this.origin.y, z - this.origin.z).x; }
+
   /**
-   * Take the nearest corridor segments from every field and pack them.
-   *
-   * Called once a frame from update(). Bounded at MAX_CORRIDORS because the
-   * carve runs at every density sample in the march — a segment costs one
-   * distance test there, and the cost is linear in the count.
-   *
-   * Nearest-to-camera rather than newest: what matters is what the player can
-   * see, and the oldest segment of a corridor you are flying along is far more
-   * relevant than the newest one of a corridor ten kilometres away.
+   * Bore a tunnel along world points. For the ship, the creatures and any old
+   * hole the director wants the player to come across.
    */
-  _packCorridors(camX, camY, camZ) {
-    const MAX = 16;
-    if (!this._corridorData) {
-      this._corridorData = new Float32Array(MAX * 4);
-      this._corridorScratch = [];
+  bore(points, opts) {
+    const a = this._massA, b = this._massB;
+    for (let i = 0; i < points.length; i++) {
+      this.toMass(points[Math.max(0, i - 1)], a);
+      this.toMass(points[i], b);
+      this.carve.capsule({ ...a }, { ...b }, opts);
     }
-    const pick = this._corridorScratch;
-    pick.length = 0;
-    this._corridorRadius = 150;
+  }
 
-    for (const field of this.corridors) {
-      if (!field || !field.count) continue;
-      this._corridorRadius = field.radiusM;
-      const cap = field.capacity;
-      for (let i = 0; i < field.count; i++) {
-        const j = (field.head - 1 - i + cap * 2) % cap;
-        const age = (field.now - field.born[j]) / field.lifeSec;
-        if (age >= 1) continue;
-        // `fill` is how much of the carve survives at this age. It has no
-        // spatial term, so folding it in here keeps the shader to one distance
-        // test and a smoothstep per segment.
-        const fill = 1 - smoothstep(field.refillFrom, 1, age);
-        const w = field.strength * fill;
-        if (w <= 0.002) continue;
-        const dx = field.x[j] - camX, dy = field.y[j] - camY, dz = field.z[j] - camZ;
-        pick.push({ d2: dx * dx + dy * dy + dz * dz, x: field.x[j], y: field.y[j], z: field.z[j], w });
+  /** Bore whatever the creatures have carved since the last call. */
+  syncCorridors() {
+    for (const f of this.corridors) {
+      if (!f || !f.count) continue;
+      const was = this._bored.get(f);
+      const seen = Math.max(was && was.epoch === f.epoch ? was.total : 0, f.total - f.capacity);
+      for (let n = seen; n < f.total; n++) {
+        const j = n % f.capacity, i = (n - 1 + f.capacity) % f.capacity;
+        const p = { x: f.x[j], y: f.y[j], z: f.z[j] };
+        // Joined to the previous segment unless the creature lifted in between.
+        const near = n > 0 && Math.hypot(f.x[i] - p.x, f.y[i] - p.y, f.z[i] - p.z) < f.spacingM * 2.5;
+        const from = near ? { x: f.x[i], y: f.y[i], z: f.z[i] } : p;
+        this.bore([from, p], { radius: f.radiusM * 1.14, amount: 2.0, pile: 1.0 });
       }
+      this._bored.set(f, { epoch: f.epoch, total: f.total });
     }
-
-    pick.sort((a, b) => a.d2 - b.d2);
-    const n = Math.min(pick.length, MAX);
-    for (let i = 0; i < n; i++) {
-      const s = pick[i], b = i * 4;
-      // Cloud space: the field stores world points and the march works in the
-      // recentred frame, so the origin comes off here exactly as it does for
-      // the camera.
-      this._corridorData[b] = s.x - this.origin.x;
-      this._corridorData[b + 1] = s.y - this.origin.y;
-      this._corridorData[b + 2] = s.z - this.origin.z;
-      this._corridorData[b + 3] = s.w;
-    }
-    this._corridorCount = n;
-
-    const u = this.marchUniforms;
-    if (u.uCorridor) {
-      for (let i = 0; i < MAX; i++) {
-        const b = i * 4;
-        u.uCorridor.value[i].set(
-          this._corridorData[b], this._corridorData[b + 1],
-          this._corridorData[b + 2], this._corridorData[b + 3],
-        );
-      }
-      u.uCorridorCount.value = n;
-      u.uCorridorRadius.value = this._corridorRadius;
-    }
-    return n;
   }
 
   /**
@@ -1261,12 +1263,13 @@ export class CloudSystem {
    * matches the shader" is a comment, and comments do not survive a refactor of
    * the density function.
    */
-  verifyAgreement(renderer, { count = 256, radius = 6000 } = {}) {
+  verifyAgreement(renderer, { count = 256, radius = 6000, around = null } = {}) {
     const gl = renderer.getContext();
     if (!gl.getExtension('EXT_color_buffer_float')) {
       return { ok: false, reason: 'EXT_color_buffer_float unavailable' };
     }
     this._writeFieldUniforms();
+    this.carve.flush(renderer);
 
     const pos = new Float32Array(count * 4);
     let seed = 0x1234567;
@@ -1280,6 +1283,14 @@ export class CloudSystem {
       pos[i * 4 + 0] = (rnd() * 2 - 1) * radius;
       pos[i * 4 + 1] = CLOUD.LAYER_BASE - 200 + rnd() * (CLOUD.LAYER_THICKNESS + 400);
       pos[i * 4 + 2] = (rnd() * 2 - 1) * radius;
+      // A world point to sample tightly around instead. The wide box is right for
+      // the field and useless for a hole: a tunnel is a millionth of its volume,
+      // so agreement measured there says nothing about agreement in here.
+      if (around) {
+        pos[i * 4 + 0] = around.x - this.origin.x + (rnd() * 2 - 1) * radius;
+        pos[i * 4 + 1] = around.y - this.origin.y + (rnd() * 2 - 1) * radius;
+        pos[i * 4 + 2] = around.z - this.origin.z + (rnd() * 2 - 1) * radius;
+      }
       pos[i * 4 + 3] = 1;
     }
 
@@ -1311,7 +1322,7 @@ export class CloudSystem {
     renderer.setRenderTarget(prev);
     this._quad.material = prevMat;
 
-    let maxErr = 0, sumErr = 0, maxBase = 0, cloudy = 0;
+    let maxErr = 0, sumErr = 0, maxBase = 0, cloudy = 0, holed = 0;
     let worst = null;
     for (let i = 0; i < count; i++) {
       const x = pos[i * 4], y = pos[i * 4 + 1], z = pos[i * 4 + 2];
@@ -1320,6 +1331,7 @@ export class CloudSystem {
       const cpuDetail = this._densityCloud(x, y, z, 1);
       const cpuBase = this._densityCloud(x, y, z, 0);
       const gpuDetail = out[i * 4], gpuBase = out[i * 4 + 1];
+      if (this._hole(x, y, z).x > 0) holed++;
       const e = Math.abs(cpuDetail - gpuDetail);
       const eb = Math.abs(cpuBase - gpuBase);
       if (gpuBase > 0.001 || cpuBase > 0.001) cloudy++;
@@ -1336,6 +1348,7 @@ export class CloudSystem {
       ok: maxErr < 0.02,
       count,
       cloudySamples: cloudy,
+      holedSamples: holed,
       maxAbsError: +maxErr.toFixed(5),
       meanAbsError: +(sumErr / count).toFixed(6),
       maxAbsErrorNoDetail: +maxBase.toFixed(5),
