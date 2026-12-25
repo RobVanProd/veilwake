@@ -17,6 +17,9 @@ torn, and the boost was given back.
 
 ## Reachable by a player
 
+✅ is built and checked. 🟡 is built and checked here, and has yet to meet the thing
+it was built for.
+
 | Thing | State | Notes |
 |---|---|---|
 | **Volumetric clouds** | ✅ | The best thing in the project. GPU ray-march, multi-scatter, aerial perspective, billows between the body and the fine detail, form in the shaded side. CPU and GPU sample the same field, proven to 0.0004, holes included. The weather map is normalised locally: at cruise altitude the median cloudless gap went from 2.8 to 1.2 km and the longest from 22 to 8 km. Budget 7 ms. The last real-GPU figure, 2.1 ms, predates the current field, the carve volume and the extra passes, and says nothing about this build. |
@@ -36,13 +39,15 @@ torn, and the boost was given back.
 | **The vertical slice** | ✅ | Nine beats, three playstyles verified end to end: competent → ESCAPED 4.0 min with two near misses, stealthy → ESCAPED 6.0 min with half a hull, reckless → TAKEN 3.0 min on its third strike. These are bots; no person has played this build. |
 | **Captions** | ✅ | Two registers. The game's only text. |
 | **Music** | ✅ | 46 authored tracks. A director picks 8-second windows by threat model, including deliberate near-silence while hiding. Bed layers, creature voices, ducking. |
-| **Title / pause / options** | ✅ | The seven comfort settings, gamepad sensitivity, pitch-invert and picture quality are adjustable now. Quality starts at high and steps down by itself if frames are slow; watched live on a software rasteriser, it went from 2.1 s a frame to 0.77 and stayed there. Keyboard and pad navigable. |
+| **Title / pause / options** | ✅ | The seven comfort settings, gamepad sensitivity, pitch-invert and picture quality are adjustable now. Quality starts at high, or at low on a phone, and steps down by itself if frames are slow; watched live on a software rasteriser, it went from 2.1 s a frame to 0.77 and stayed there. Keyboard and pad navigable. |
 | **HUD** | ✅ | Control legend that fades, and swaps for the active device. |
+| **Touch controls** | 🟡 | Stick, throttle, lamps, scan, buoy, cut engines, boost, pause, full screen. Every one worked with emulated fingers, two at a time, and the layout clears the three displays on phone and tablet sizes. No thumb has been on it. |
+| **Losing the graphics** | 🟡 | The browser can take them away at any moment. The clock stops, they are asked for, and the same flight goes on one level lower; if they do not come back there is one button. Rehearsed by taking them away on purpose, where the picture after is the picture before. Never seen to recover from a real driver failure. |
 | **Signature instruments** | ✅ | Six live columns on the centre screen, reading the real channels; airspeed and thrust to the left, power, lamps, scan and vapour to the right. |
 | **All four creatures in the slice** | ✅ | Lantern at TRACE, Listener through the middle, a Wake Hunter pack at HUNTED, a Choir on the way out. |
 | **Corridor carving** | ✅ | The Listener's 300 m corridor is cut out of the volume the player is looking at. On the axis 92% of the density is gone, softening to nothing by the wall; segments refill over 240 s. The shader and the CPU read the same bytes of the same volume, so `clearance()` and the picture are one number — CPU/GPU agreement holds at 0.0004 with corridors live. |
 | **Hiding** | ✅ | Concealment along a played route went from 0.00 at five of six sampled moments to a mean of 0.23, usable (>0.2) 28% of the time. Before the coverage fix the game's central survival verb had nowhere to happen. Those figures predate the holes, and concealment no longer counts the hole you are sitting in; they have not been taken again. |
-| **Test suite** | ✅ | 298 passing across 14 suites, including the art direction, corridor carving, the bodies, the cockpit and the whole vertical slice as regressions. |
+| **Test suite** | ✅ | 328 passing across 15 suites, including the art direction, corridor carving, the bodies, the cockpit and the whole vertical slice as regressions. |
 
 ---
 
@@ -124,9 +129,21 @@ Measured, not suspected.
 
 ### Not verifiable where this was built
 
+**The first real GPU was a phone's.** 1090 by 454 at `high`: median 83 ms, worst
+1.4 s, and between 1.8 and 4.5 seconds of game time the browser took the graphics
+away. Nothing noticed: the page went white and the clock ran on. *Why* it was taken
+is not known. A driver giving up on heavy frames is the likeliest story and it is
+only that; three things are consistent with it and one screenshot does not separate
+them (frame time, memory, a shader the driver dislikes). What changed is that a
+phone starts at `low`, that a crawl is stepped down from in 2.2 s and not 4, and
+that the page which says it has failed now names the level, the size and the card,
+which would separate them. On the software rasteriser, at that screen's size, a
+frame costs 2217 ms at `high`, 576 at `low` and 392 at `lowest`; whether a phone
+sees the same ratios is not known either.
+
 Development ran on a software rasteriser with no speakers and no gamepad. So:
 frame time on a real GPU is unmeasured since the field changed, and that goes for
-the cockpit against its 1.5 ms and the bodies too. All four quality levels were
+the cockpit against its 1.5 ms and the bodies too. All five quality levels were
 rendered and looked at, but what each one costs on real hardware is not known. The
 animals were judged from stills and never watched changing level of detail; the attack sounds
 were rendered offline and checked for level, spectrum and clipping but not

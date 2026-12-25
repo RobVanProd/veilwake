@@ -192,6 +192,13 @@ export class CreatureRenderer {
     }
   }
 
+  /** The card these were rehearsed on is gone: go through it again on the next.
+   *  Dropped and not disposed of, since there is nothing left to give back. */
+  forget() {
+    for (const r of this._rehearsal || []) this.scene.remove(r.v.object3D);
+    this._rehearsal = null;
+  }
+
   register(archetype, factory) { this.factories.set(archetype, factory); return this; }
 
   /**

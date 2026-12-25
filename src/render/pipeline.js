@@ -89,6 +89,9 @@ export class FramePipeline {
     /** Rear monitor: off until something asks to look behind. */
     this.scope = { on: false, width: 256, height: 160, hz: 24, heat: 0.7, camera: new THREE.PerspectiveCamera(70, 1.6, 0.5, 24000), _tick: -1 };
     this.samples = 4;
+    /** Frames between one drawing of the light probe and the next. */
+    this.probeEvery = 1;
+    this._frame = 0;
 
     this.shipQ = new THREE.Quaternion();
     this.shipP = new THREE.Vector3();
@@ -160,7 +163,7 @@ export class FramePipeline {
   }
 
   _targets(w, h) {
-    if (this.frameRT && this.frameRT.width === w && this.frameRT.height === h) return;
+    if (this.frameRT && this.frameRT.width === w && this.frameRT.height === h && this.frameRT.samples === this.samples) return;
     if (this.frameRT) { this.frameRT.dispose(); for (const t of [...this.down, ...this.up, ...this.soft]) t.dispose(); }
     this.frameRT = hdr(w, h, { depthBuffer: true, samples: this.samples });
     this.down = []; this.up = [];
@@ -180,6 +183,9 @@ export class FramePipeline {
     this._m4.makeRotationFromQuaternion(this.shipQ);
     this.probeMat.uniforms.uWorldFromShip.value.setFromMatrix4(this._m4);
     this.env.uEnvFromWorld.value.setFromMatrix4(this._m4).transpose();
+    // It is a picture of the sky from the ship, in the ship's own axes, so an old
+    // one is wrong only by what she has turned since.
+    if (this._frame++ % this.probeEvery !== 0) return;
     // From the ship and not the camera: this is what lights the hull.
     const keep = this._v.copy(mu.uCamPos.value);
     mu.uCamPos.value.copy(this.shipP).sub(c.origin);
@@ -308,6 +314,9 @@ export class FramePipeline {
     renderer.setRenderTarget(out);
     renderer.info.autoReset = autoReset;
   }
+
+  /** Everything here was on the card, and the card has been taken away. */
+  forget() { this._frame = 0; this.scope._tick = -1; }
 
   /** The rear picture, linear HDR. Null until the scope has drawn once. */
   get scopeTexture() { return this.rear.scene ? this.rear.world.texture : null; }

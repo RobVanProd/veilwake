@@ -46,6 +46,10 @@ A gamepad works: left stick flies, right stick rolls, RT is throttle as an
 absolute position, and the rumble is a readout of your own signature rather than
 an effect.
 
+On a phone or a tablet, held sideways: the left thumb steers from wherever it
+lands, the right one has the power slider and the switches. There is no roll; she
+banks into a turn by herself.
+
 ---
 
 ## How it is built
@@ -56,8 +60,10 @@ Each of these can be read on its own.
   the GPU sample the *same* function, and `verifyAgreement()` proves it to within
   0.0004, because navigation, concealment and every creature sense ask where the
   cloud is and the game would be lying if their answer differed from the picture.
-- **`src/render/quality.js`** — how much picture this machine is asked for. Four
-  levels, and an automatic one that only ever steps down.
+- **`src/render/quality.js`** — how much picture this machine is asked for. Five
+  levels, and an automatic one that only ever steps down. A phone begins at `low`.
+- **`src/ui/lifeline.js`** — what happens when the browser takes the graphics
+  away: the clock stops, and the flight goes on from there at a lighter level.
 - **`src/render/sky.js`** — the luminaries. There is no sun; three coloured
   sources rise and set on long cycles and the entire palette is derived from
   whichever are up.
@@ -116,10 +122,12 @@ not every byte.
 
 ## Status
 
-298 checks passing across fourteen suites — including the art direction and the
-whole vertical slice, both as regressions. **Frame time on a real GPU has not been
-measured** since the sky, the cockpit and the creatures were rebuilt; the budget is
-7 ms for the volumetric pass. If a machine cannot keep up the picture steps itself
+328 checks passing across fifteen suites — including the art direction and the
+whole vertical slice, both as regressions. **One real GPU has
+run this build, a phone's, and it lost**: 83 ms a frame at `high`, and then no
+graphics at all. What came of that is the phone support above, which has been
+tested on an emulated phone and not yet on that one. No desktop card has been
+measured; the budget is 7 ms for the volumetric pass. If a machine cannot keep up the picture steps itself
 down, and *picture quality* in Options overrides it.
 
 It has a title screen, a pause, options, a score of 46 authored tracks chosen by

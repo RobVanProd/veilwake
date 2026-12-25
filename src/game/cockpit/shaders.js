@@ -201,6 +201,10 @@ float shadow(int k, vec3 p, vec3 ng, float nl) {
   vec4 q = uShadowM[k] * vec4(p + ng * (0.0016 + 0.0050 * (1.0 - nl)), 1.0);
   vec2 c = q.xy; float lo = float(k) / 3.0;
   if (c.x < lo + 0.004 || c.x > lo + 0.3293 || c.y < 0.004 || c.y > 0.996) return 0.0;
+#ifdef LITE
+  // One look, and the filtering the card does for nothing.
+  return texture(uShadow, vec3(c, q.z - 0.0010));
+#else
   float a0 = ign(gl_FragCoord.xy) * 6.2832; mat2 R = mat2(cos(a0), sin(a0), -sin(a0), cos(a0));
   const vec2 T = vec2(1.0 / 3072.0, 1.0 / 1024.0);
   float rad;
@@ -212,6 +216,7 @@ float shadow(int k, vec3 p, vec3 ng, float nl) {
   int n = k == 0 ? 14 : 9; float s = 0.0;
   for (int i = 0; i < n; i++) { float f = sqrt((float(i) + 0.5) / float(n)), a = float(i) * 2.39996; s += texture(uShadow, vec3(c + R * vec2(cos(a), sin(a)) * f * rad * T, q.z - 0.0006)); }
   return s / float(n);
+#endif
 }
 
 // --- material --------------------------------------------------------------
@@ -389,7 +394,12 @@ void main() {
 
   // Dirt lives where the baker says nothing can reach, and dust where it falls.
 #ifndef INST
-  float corner = 1.0 - smoothstep(0.25, 0.92, L.ao); vec4 gd = det(vP.xz * 2.3 + vP.y, ${DETAIL.CHIP}.0);
+  float corner = 1.0 - smoothstep(0.25, 0.92, L.ao);
+#ifdef LITE
+  vec4 gd = blot;
+#else
+  vec4 gd = det(vP.xz * 2.3 + vP.y, ${DETAIL.CHIP}.0);
+#endif
   float gr = clamp(corner * (0.55 + 0.9 * gd.b) , 0.0, 1.0) * film; alb = mix(alb, vec3(0.018, 0.016, 0.013), gr * 0.72); rough = mix(rough, 0.92, gr * 0.7); metal *= 1.0 - gr * 0.6; coat *= 1.0 - gr;
   float dust = smoothstep(0.45, 0.95, ng.y) * smoothstep(0.35, 0.75, gd.a + 0.25) * (kind == 1 ? 0.10 : 0.14) * (1.0 - 0.7 * vWet) * (1.0 - vWear); alb = mix(alb, vec3(0.215, 0.205, 0.180), dust); rough = mix(rough, 0.95, dust); coat *= 1.0 - dust;
 #endif
@@ -406,9 +416,21 @@ void main() {
   vec3 nr = n; if (aniso > 0.0) { vec3 bn = normalize(cross(cross(Bt, V), Bt)); nr = normalize(mix(n, bn, aniso * 0.5)); }
   vec3 R = reflect(-V, nr); R = normalize(mix(R, n, rough * rough * 0.6));
   vec3 room = bnc * 1.15 + L.lamp * 0.8;
+#ifdef LITE
+  float pv = rough > 0.55 ? 0.35 * open : portals(vP, R, 0.02 + rough * rough * 1.1) * open;
+#else
   float pv = portals(vP, R, 0.02 + rough * rough * 1.1) * open;
+#endif
   vec3 mir = mix(room, env_radiance(R, rough) * uSpecGain + skylight(R, dim), pv);
   vec2 ab = envBRDF(rough, nv); col += mir * (f0 * ab.x + ab.y) * so * mix(cav, 1.0, 0.5);
+  // What the light version leaves out is a second and third look for the window:
+  // varnish and water take the answer the paint under them got.
+#ifdef LITE
+  if (coat + sheen > 0.01) {
+    float F = 0.04 + 0.96 * pow(1.0 - nv, 5.0), k = clamp(coat + sheen * 1.6, 0.0, 1.0) * F; vec3 Rc = reflect(-V, n);
+    col = col * (1.0 - F * coat) + mix(room, env_radiance(Rc, 0.16) * uSpecGain + skylight(Rc, dim), pv) * k * so;
+  }
+#else
   if (coat > 0.01) {
     float nc = clamp(dot(ng, V), 0.02, 1.0), F = (0.04 + 0.96 * pow(1.0 - nc, 5.0)) * coat; vec3 Rc = reflect(-V, normalize(mix(ng, n, 0.25)));
     col = col * (1.0 - F) + mix(room, env_radiance(Rc, 0.12) * uSpecGain + skylight(Rc, dim), portals(vP, Rc, 0.03) * open) * F * so;
@@ -420,11 +442,18 @@ void main() {
     float F = 0.035 + 0.965 * pow(1.0 - nv, 4.0); vec3 Rw = reflect(-V, n);
     col += (env_radiance(Rw, 0.22) * uSpecGain + skylight(Rw, dim)) * portals(vP, Rw, 0.10) * open * F * so * sheen * 1.6;
   }
+#endif
 
   for (int i = 0; i < ${NLUM}; i++) {
     float up = max(uLCol[i].r, max(uLCol[i].g, uLCol[i].b)); float nl = dot(n, uLDir[i]), gl = dot(ng, uLDir[i]);
     if (up < 0.004 || gl <= 0.0 || L.vis < 0.0004) continue;
-    float s = portals(vP, uLDir[i], 0.022); if (s > 0.003) s *= shadow(i, vP, ng, gl); if (s < 0.003) continue;
+#ifdef LITE
+    // The shadow map has the hull in it, so the window frames are in the shadow.
+    float s = shadow(i, vP, ng, gl);
+#else
+    float s = portals(vP, uLDir[i], 0.022); if (s > 0.003) s *= shadow(i, vP, ng, gl);
+#endif
+    if (s < 0.003) continue;
     s *= smoothstep(0.0, 0.10, gl); nl = max(nl, 0.0);
     float sp = ggx(n, V, uLDir[i], max(rough * rough, 0.02)); vec3 F = f0 + (1.0 - f0) * pow(1.0 - max(dot(normalize(V + uLDir[i]), V), 0.0), 5.0);
     vec3 c = diff * nl + F * min(sp, 24.0) * PI * 0.35;
@@ -434,7 +463,12 @@ void main() {
   // Highlights of the lamps. Each is a line; the point of it nearest the
   // reflected ray stands for the rest. Seen or not is the baker's word.
   vec3 Rm = reflect(-V, n);
-  for (int i = 0; i < ${NHOOD + NSIDE}; i++) {
+#ifdef LITE
+  const int LAMPS = ${NHOOD};
+#else
+  const int LAMPS = ${NHOOD + NSIDE};
+#endif
+  for (int i = 0; i < LAMPS; i++) {
     int j = i < ${NHOOD} || vP.x < 0.0 ? i : i + ${NSIDE}; vec4 a = uLamps[j * 2], b = uLamps[j * 2 + 1]; int g = int(b.w + 0.5); vec3 e = uEmit[g] * dim;
     if (L.E[g] < 2e-4 || e.r < 0.01) continue;
     vec3 l0 = a.xyz - vP, ld = b.xyz - a.xyz; float rl = dot(Rm, ld), ll = dot(ld, ld), t = clamp((dot(Rm, l0) * rl - dot(l0, ld)) / max(ll - rl * rl, 1e-6), 0.0, 1.0);
