@@ -29,7 +29,7 @@
 // update() allocates nothing.
 
 import * as THREE from 'three';
-import { approach, clamp01, smoothstep } from '../core/math.js';
+import { approach, clamp, clamp01, smoothstep } from '../core/math.js';
 import { assemble, EMITTERS, PIVOT, PART, LAMPS } from './cockpit/model.js';
 import { MATERIALS } from './cockpit/materials.js';
 import { LAYOUT, EYE, OPENINGS, openingUniforms, openingWorld } from './cockpit/layout.js';
@@ -305,7 +305,7 @@ export class Cockpit {
     this._thr = approach(this._thr, clamp01(ship.throttleSmoothed), 12, dt); this._bst = approach(this._bst, i.boost ? 1 : 0, 14, dt);
     // The fascia: a stiff, badly damped pendulum on one good screw.
     const want = smoothstep(0.38, 0.24, hull); this._sag = approach(this._sag, want, 3.5, dt);
-    if (want > 0) { const push = ship.angularVelocity ? ship.angularVelocity.z * 1.6 : 0; this._swingV += (-this._swing * 42 - this._swingV * 1.1 - push) * dt; this._swing += this._swingV * dt; }
+    if (want > 0) { const push = ship.angularVelocity ? ship.angularVelocity.z * 1.6 : 0; this._swingV += (-this._swing * 42 - this._swingV * 1.1 - push) * dt; this._swing = clamp(this._swing + this._swingV * dt, -0.12, 0.14); }
     this._parts();
   }
   _parts() {
@@ -314,7 +314,7 @@ export class Cockpit {
     // Zero throttle is right back; the ship idles there, not in the middle.
     this._turn(P[PART.THROTTLE], l.o, l.axis, -l.throw * (this._thr * 2 - 1), 0);
     this._turn(P[PART.BOOST], l.o, l.axis, -l.throw * (this._bst * 1.5 - 0.95), 0); this._turn(P[PART.VENT], l.o, l.axis, l.throw * 0.35, 0);
-    this._turn(P[PART.PANEL], h.o, h.axis, this._sag * (0.20 + this._swing), 0);
+    this._turn(P[PART.PANEL], h.o, h.axis, -this._sag * (0.17 + this._swing), 0);
   }
   _turn(m, o, axis, angle, slide) {
     this._v.set(axis[0], axis[1], axis[2]); m.makeRotationAxis(this._v, angle);

@@ -42,7 +42,7 @@ export const ATLAS_W = 1024;
 export const PIVOT = {
   yoke: { o: E(0, -0.372, 0.480), axis: norm([0, -0.52, -0.86]), throw: 0.035 },
   lever: { o: E(-0.587, -0.388, 0.540), axis: [1, 0, 0], throw: 0.62 },
-  panel: { o: E(0, 0.632, 0.905), axis: [1, 0, 0] },
+  panel: { o: E(-0.245, 0.612, 0.905), axis: [0, 0, 1] },
 };
 
 export function buildModel() {
@@ -149,7 +149,7 @@ export function buildModel() {
       // Bare casting inboard, leather-bound grip outboard: two tubes that meet in a whipping.
       const cut = Math.floor(n * 0.50);
       K.tube(path.slice(0, cut + 1), (u) => 0.0135 - 0.0012 * Math.sin(u * Math.PI), 14, m('frame', { up: f.z }));
-      K.tube(path.slice(cut), (u) => 0.0165 + 0.0012 * Math.sin(u * 14) * (u < 0.86 ? 1 : 0), 18, m('leather', { up: f.z, ends: true, texel: 0.0035 }));
+      K.tube(path.slice(cut), (u) => 0.0165 + 0.0012 * Math.sin(u * 14) * (u < 0.86 ? 1 : 0), 18, m('leather', { up: f.z, ends: true, texel: 0.0035, wear: 0.8 }));
       const fr = transport(path, f.z)[cut]; K.lathe(shift(fr, 0, 0, -0.004), [[0.0150, 0], [0.0182, 0.001, 0.0012], [0.0182, 0.0068, 0.0012], [0.0160, 0.008]], 18, m('alu'));
       // Lacing up the inside of the grip.
       for (let i = cut + 3; i < n - 3; i++) { const q = path[i], T = norm(sub(path[i + 1], path[i - 1])), In = norm(cross(T, mul(f.z, s))); const g = frame(mad(q, In, 0.0166), In, T); K.box(shift(g, 0, 0, -0.001, (i & 1 ? 1 : -1) * 0.6), 0.0046, 0.0009, 0.0016, 0.0006, m('thread', { seg: 1, cw: 2, ch: 2 })); }
@@ -473,6 +473,11 @@ export function buildModel() {
     const bat = (a, b, k) => { const c = mix(a, b, 0.5), f = frame(c, n, sub(b, a)), h = len(sub(b, a)) / 2; K.box(shift(f, 0, 0, 0.001), 0.0085, h, 0.0062, 0.0022, m('alu', { texel: 0.007 })); for (let i = 0; i < k; i++) screw(shift(f, 0, lerp(-h + 0.02, h - 0.02, i / (k - 1)), 0.0072), 0.0034); };
     bat(side(s, 1.095, -0.262), side(s, 0.40, -0.248), 9);
     bat(side(s, 1.085, 0.456), side(s, 0.40, 0.452), 9);
+    // Aft of the seat line: two hull frames, a stringer, and a big worn pad between them.
+    const hoop = (d) => { const a = side(s, d, -0.98), b = side(s, d, 0.62), f = frame(mix(a, b, 0.5), n, sub(b, a)), h = len(sub(b, a)) / 2; K.box(shift(f, 0, 0, 0.010), 0.024, h, 0.026, 0.005, m('frame', { texel: 0.016 })); K.box(shift(f, 0, 0, 0.003), 0.046, h, 0.0035, 0.001, m('sage', { texel: 0.018, seg: 1 })); for (let i = 0; i < 20; i++) for (const e of [-1, 1]) screw(shift(f, e * 0.036, lerp(-h + 0.03, h - 0.03, i / 19), 0.0066), 0.0036); };
+    hoop(0.255); hoop(-0.235);
+    quilt((u, v) => side(s, lerp(0.195, -0.175, u), lerp(-0.42, 0.50, v)), () => n, 0.37, 0.92, { cell: 0.072, puff: 0.014, texel: 0.011 });
+    bat(side(s, 0.195, 0.505), side(s, -0.175, 0.505), 5); bat(side(s, 0.195, -0.425), side(s, -0.175, -0.425), 5);
     // Grab handle on the pillar, paint worn through where forty years of hands went.
     handle(side(s, 1.090, -0.090), side(s, 1.050, 0.215), n, 0.040, 0.0085, s < 0 ? 'yellow' : 'yellow', { foot: 'frame', wear: 1 });
     placard({ ...frame(side(s, 1.010, -0.2290), n), }, s < 0 ? 's_frame' : 's_frame8', 0.018, INST.STENCIL_SAGE, { t: 0.0004, mat: 'sage' });
@@ -519,6 +524,13 @@ export function buildModel() {
     for (let k = 1; k < 6; k++) K.lathe(shift(g, 0, 0, 0.0045), [[k * 0.0068 + 0.0016, 0], [k * 0.0068 + 0.0012, 0.0022, 0.0006], [k * 0.0068 - 0.0016, 0.0022, 0.0006], [k * 0.0068 - 0.0020, 0]], 24, m('housing', { cw: 13, ch: 2, fseg: 1 }));
     for (const t of [0, 1.05, 2.09]) K.box(shift(g, 0, 0, 0.0050, t), 0.0365, 0.0016, 0.0024, 0.0006, m('housing', { seg: 1, texel: 0.012 }));
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) screw(shift(g, a * 0.040, b * 0.040, 0.002), 0.0036);
+  }
+  {
+    // Dome lamp over the pilot's shoulder, on the map lamp's circuit. Never seen;
+    // it is why the yoke is not a silhouette on the darkest nights.
+    const f = frame(E(0.27, roofY(0.10) - 0.004, 0.10), norm([-0.12, -1, -0.32]), [0, 0, -1]);
+    K.box(shift(f, 0, 0, -0.012), 0.036, 0.026, 0.020, 0.004, m('housing', { texel: 0.008 }));
+    K.plate(shift(f, 0, 0, 0.0085), 0.027, 0.018, 0, { layer: 'inst', inst: INST.BULB, mat: MAT.lens, uvs: true, emit: EMIT.MAP, emitW: 1.0, cw: 2, ch: 2 });
   }
   {
     // Whisky compass, hung from the header on a stem.

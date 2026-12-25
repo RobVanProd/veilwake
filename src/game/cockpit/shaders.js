@@ -362,6 +362,8 @@ void main() {
     else if (id == ${INST.CHART}) { base = vec3(0.60, 0.545, 0.415) * mix(vec3(1.0), vec3(0.80, 0.66, 0.46), smoothstep(0.45, 0.85, b.a) * 0.6); base = mix(base, vec3(0.085, 0.10, 0.14), a.b * 0.62); ink = vec3(0.42, 0.032, 0.022); cover = a.g * (0.55 + 0.45 * s.a); rough = 0.88; }
     else if (id == ${INST.TAPE}) { base = vec3(0.56, 0.50, 0.36) * (0.8 + 0.3 * b.a); ink = vec3(0.045, 0.05, 0.10); cover = a.r; rough = 0.8; }
     else if (id == ${INST.PHOTO}) { base = vec3(0.60, 0.53, 0.40); vec2 e = u; ink = vec3(0.55, 0.42, 0.28) * a.r; cover = step(0.012, a.r); rough = 0.35; coat = 0.35; }
+    // Overhead legends are lit from behind, badly.
+    if (id == ${INST.PLATE_BLACK} && vP.y > 0.9) emi = a.r * GLOW * 0.050 * glim;
     alb = mix(base, ink, cover); bump = (s.xy * 2.0 - 1.0) * 0.15;
   }
 #endif
