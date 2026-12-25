@@ -67,6 +67,9 @@ export const CLOUD = {
   LAYER_TOP: 2600,
   SHAPE_PERIOD: 4096,
   DETAIL_PERIOD: 256,
+  // The billows: the detail volume again at a quarter of the body's tile, which
+  // is what puts anything between 256 m and 64.
+  LOBE_PERIOD: 1024, LOBE: 0.45,
   WEATHER_PERIOD: 32768,
   ORIGIN_QUANTUM: 65536,
   STORM_GRID: 8192,
@@ -88,6 +91,14 @@ const WIND = {
   detail: { x: 19.0, y: 2.40, z: -8.2 },
 };
 
+/** The average of a volume's four channels, 0..1. */
+function meanOf(v) {
+  const s = [0, 0, 0, 0], d = v.data;
+  for (let i = 0; i < d.length; i += 4) { s[0] += d[i]; s[1] += d[i + 1]; s[2] += d[i + 2]; s[3] += d[i + 3]; }
+  const k = 4 / d.length / 255;
+  return new THREE.Vector4(s[0] * k, s[1] * k, s[2] * k, s[3] * k);
+}
+
 /**
  * Quality presets.
  *
@@ -106,13 +117,13 @@ const WIND = {
  * difference visible nowhere.
  */
 export const CLOUD_QUALITY = {
-  low:    { scale: 0.42, steps: 120, lightSteps: 3,  msOctaves: 2, maxDist: 15000, minStep: 26, growth: 0.055, maxStep: 240, coarseMin: 110, coarseMax: 260, tauCap: 0.45, softK: 0.0044, detailFade: [200, 800],
+  low:    { scale: 0.42, steps: 120, lightSteps: 3,  msOctaves: 2, maxDist: 15000, minStep: 26, growth: 0.038, stride: 0.1375, maxStep: 240, coarseMin: 110, coarseMax: 260, tauCap: 0.45, softK: 0.0044, detailFade: [200, 800],
             shaftSteps: 4, shadowTaps: 2, shaftStride: [200, 0.080], shaftReach: [180, 3.20], shaftRange: [900, 2200] },
-  medium: { scale: 0.50, steps: 176, lightSteps: 5,  msOctaves: 4, maxDist: 19000, minStep: 19, growth: 0.040, maxStep: 175, coarseMin: 80,  coarseMax: 220, tauCap: 0.34, softK: 0.0036, detailFade: [350, 1300],
+  medium: { scale: 0.50, steps: 176, lightSteps: 5,  msOctaves: 4, maxDist: 19000, minStep: 19, growth: 0.025, stride: 0.10, maxStep: 175, coarseMin: 80,  coarseMax: 220, tauCap: 0.34, softK: 0.0036, detailFade: [350, 1300],
             shaftSteps: 6, shadowTaps: 3, shaftStride: [120, 0.060], shaftReach: [110, 2.10], shaftRange: [1200, 3000] },
-  high:   { scale: 0.50, steps: 256, lightSteps: 8,  msOctaves: 4, maxDist: 24000, minStep: 13, growth: 0.030, maxStep: 130, coarseMin: 55,  coarseMax: 175, tauCap: 0.24, softK: 0.0030, detailFade: [500, 2000],
+  high:   { scale: 0.50, steps: 300, lightSteps: 8,  msOctaves: 4, maxDist: 24000, minStep: 13, growth: 0.016, stride: 0.075, maxStep: 130, coarseMin: 55,  coarseMax: 175, tauCap: 0.24, softK: 0.0030, detailFade: [500, 2000],
             shaftSteps: 7, shadowTaps: 3, shaftStride: [68,  0.045], shaftReach: [78,  1.95], shaftRange: [1600, 4000] },
-  ultra:  { scale: 0.66, steps: 384, lightSteps: 10, msOctaves: 4, maxDist: 30000, minStep: 9,  growth: 0.022, maxStep: 95,  coarseMin: 36,  coarseMax: 130, tauCap: 0.20, softK: 0.0024, detailFade: [800, 3200],
+  ultra:  { scale: 0.66, steps: 384, lightSteps: 10, msOctaves: 4, maxDist: 30000, minStep: 9,  growth: 0.012, stride: 0.055, maxStep: 95,  coarseMin: 36,  coarseMax: 130, tauCap: 0.20, softK: 0.0024, detailFade: [800, 3200],
             shaftSteps: 9, shadowTaps: 4, shaftStride: [52, 0.035], shaftReach: [45,  1.72], shaftRange: [2000, 5000] },
 };
 
@@ -525,6 +536,8 @@ export class CloudSystem {
       uCoverage: { value: new THREE.Vector2() },
       uErosion: { value: new THREE.Vector2() },
       uDensityScale: { value: 1 },
+      uLobe: { value: new THREE.Vector2(CLOUD.LOBE, 1 / CLOUD.LOBE_PERIOD) },
+      uDetailMean: { value: meanOf(this.detail) },
       uMicro: { value: 0.75 },
       uCarve: { value: this.carve.createTexture(THREE) },
       uCarveCentre: { value: new THREE.Vector3() },
@@ -550,6 +563,8 @@ export class CloudSystem {
       uMaxDist: { value: 24000 },
       uStepRange: { value: new THREE.Vector4(10, 0.03, 260, 45) },
       uSoftK: { value: 0.0021 },
+      uEntry: { value: 0.30 },
+      uStride: { value: 0.075 },
       uTauCap: { value: 0.8 },
       uCoarseMax: { value: 180 },
       uDetailFade: { value: new THREE.Vector2(700, 3400) },
@@ -673,6 +688,7 @@ export class CloudSystem {
     this.marchUniforms.uStepRange.value.set(q.minStep, q.growth, q.maxStep, q.coarseMin);
     this.marchUniforms.uSoftK.value = q.softK;
     this.marchUniforms.uTauCap.value = q.tauCap;
+    this.marchUniforms.uStride.value = q.stride;
     this.marchUniforms.uCoarseMax.value = q.coarseMax;
     this.marchUniforms.uDetailFade.value.set(q.detailFade[0], q.detailFade[1]);
     this.marchUniforms.uShaftStep.value.set(q.shaftReach[0], q.shaftReach[1], q.shaftStride[0], q.shaftStride[1]);
@@ -989,6 +1005,14 @@ export class CloudSystem {
     if (!hole) hole = this._hole(px, py, pz);
     const holed = hole.x > 0 || hole.y > 0;
     if (hole.x > 0.88) return 0;
+
+    const lobes = Math.min(detailLod * 4, 1) * this.fieldUniforms.uLobe.value.x;
+    if (lobes > 0) {
+      const inv = this.fieldUniforms.uLobe.value.y, a = f.shapeAdvect;
+      sample3D(this.detail, (pz + a[2]) * inv, (px + a[0]) * inv, (py + a[1]) * inv, D);
+      d = remapG(d, (1 - (D[0] * 0.50 + D[1] * 0.33 + D[2] * 0.17)) * lobes * (1 - smoothstep(0.55, 1, d)), 1);
+      if (d <= 0) return 0;
+    }
 
     if (detailLod > 0) {
       sample3D(this.detail,

@@ -110,7 +110,7 @@ export class FramePipeline {
       // Its own reach and stride: the interior wants to know that there is a
       // wall of cloud to port, not what the wall looks like.
       uMaxDist: { value: 9000 }, uStepRange: { value: new THREE.Vector4(24, 0.075, 420, 70) },
-      uTauCap: { value: 0.7 }, uCoarseMax: { value: 260 }, uDetailFade: { value: new THREE.Vector2(1, 2) },
+      uTauCap: { value: 0.7 }, uCoarseMax: { value: 260 }, uStride: { value: 0.1875 }, uEntry: { value: 1 }, uDetailFade: { value: new THREE.Vector2(1, 2) },
     }, {
       ENV_PROBE: 1, MARCH_STEPS: 72, LIGHT_STEPS: 3, MS_OCTAVES: 3, SHAFT_STEPS: 3, LIGHT_SHADOW_TAPS: 2,
       MAX_LIGHTS: mu.uLightPos.value.length,
