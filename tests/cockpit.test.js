@@ -13,7 +13,8 @@
 import { assemble, EMIT, EMITTERS } from '../src/game/cockpit/model.js';
 import { MATERIALS } from '../src/game/cockpit/materials.js';
 import { split, unfilter, shBasis, LAYERS } from '../src/game/cockpit/transfer.js';
-import { EYE, OPENINGS, EDGES, NEDGE, DISPLAYS, CRUISE_FOV, openingUniforms } from '../src/game/cockpit/layout.js';
+import { EYE, OPENINGS, EDGES, NEDGE, DISPLAYS, CRUISE_FOV, openingUniforms, openingWorld } from '../src/game/cockpit/layout.js';
+import { PANE } from '../src/render/pipeline.js';
 import { STANDIN, SURF_FRAG } from '../src/game/cockpit/shaders.js';
 import { SAY } from '../src/game/cockpit/screens.js';
 import { SIG_BASE } from '../src/game/cockpit/instruments.js';
@@ -146,6 +147,10 @@ export async function run(GAME = null) {
   }
   const tris = model.surf.triangles + model.inst.triangles + model.glass.triangles;
   ok('triangle budget', tris < 250000, '< 250k', tris);
+  // The water on the glass is held by an outline the frame pass keeps for itself.
+  const pane = openingWorld(OPENINGS[0]).map((q) => [q[0] / (EYE[2] - q[2]), (q[1] - EYE[1]) / (EYE[2] - q[2])]).filter((q) => q[0] > 0).sort((a, b) => b[1] - a[1]);
+  const adrift = Math.max(...pane.map((q, i) => Math.hypot(q[0] - PANE[i][0], q[1] - PANE[i][1])));
+  ok('the water stops where the pane does', pane.length === PANE.length && adrift < 0.004, 'corners within 0.004', adrift.toFixed(4));
   ok('openings are convex and wind the right way', OPENINGS.every((o) => o.pts.every((p, i) => { const n = o.pts.length, q = o.pts[(i + 1) % n], r = o.pts[(i + 2) % n]; return (q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0]) > 0; })), 'yes', 'checked');
   ok('the shader is given every edge of every one', EDGES.length === OPENINGS.length && openingUniforms().reduce((n, o) => n + o.e.length, 0) === NEDGE, NEDGE, openingUniforms().reduce((n, o) => n + o.e.length, 0));
   // steady() in shaders.js undoes the finish pass's adaptation, so it has to be the same sum.

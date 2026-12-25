@@ -291,7 +291,8 @@ export class Cockpit {
         const s = L.dir;
         this._visTarget[i] = c.sunFloor + (1 - c.sunFloor) * this.clouds.transmittance(p.x, p.y, p.z, p.x + s.x * R, p.y + s.y * R, p.z + s.z * R, c.sunProbeSteps);
       }
-      this._densTarget = clamp01(this.clouds.densityAt(p.x, p.y, p.z, 0) * 2.2);
+      // Past the hole she makes: at the hull it is always clear air.
+      this._densTarget = clamp01((this.clouds.vapourAround ? this.clouds.vapourAround(p.x, p.y, p.z) : this.clouds.densityAt(p.x, p.y, p.z, 0)) * 1.25);
     }
     this.density = approach(this.density, this._densTarget, 1.8, dt);
 

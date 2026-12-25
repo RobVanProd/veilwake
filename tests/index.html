@@ -122,6 +122,9 @@ try {
   const mood = await import(`./mood.test.js?v=${v}`);
   render('art direction', mood.run(GAME), 'dark, cold, and blazing where it should be');
 
+  const cockpit = await import(`./cockpit.test.js?v=${v}`);
+  render('the cockpit', await cockpit.run(GAME), 'the light is for this cabin, and the pilot can see out');
+
   const corridor = await import(`./corridor.test.js?v=${v}`);
   render('corridor carving', corridor.run(GAME), 'the tube the Listener leaves behind');
 

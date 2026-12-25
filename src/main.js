@@ -141,6 +141,8 @@ const signature = new Signature({ medium: clouds });
 // Without this the centre of the panel is a dark unlit grid: the one instrument
 // that makes the whole console mean something, sitting dead.
 cockpit.signature = signature;
+// And the reactor's own state, for the scan line and its switch.
+cockpit.systems = systems;
 
 // Sound. Until this line the game was silent — 46 authored tracks, a director
 // that picks eight-second windows by threat model, creature voice synthesis, and

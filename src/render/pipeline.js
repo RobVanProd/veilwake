@@ -54,6 +54,8 @@ class View {
   }
 }
 
+/** The canopy's starboard corners as the pilot sees them, top to bottom. From cockpit/layout.js; its test compares them. */
+export const PANE = [[0.811, 0.587], [1.035, 0.203], [1.035, -0.128], [0.891, -0.347]];
 /**
  * The edge of the forward pane for the glass shader, from its starboard corners
  * in the pilot's tangent plane, top to bottom. Symmetrical, so four half planes.
@@ -134,7 +136,7 @@ export class FramePipeline {
       uShipFromWorld: this.env.uEnvFromWorld, uEyeShip: { value: new THREE.Vector3() },
       uGlass: { value: new THREE.Vector4() }, uCrack: { value: this.cracks },
       uGlassLight: { value: this.glass.light }, uAspect: { value: 1.78 },
-      uRim: { value: rimOf([[0.811, 0.587], [1.035, 0.203], [1.035, -0.128], [0.891, -0.347]]) },
+      uRim: { value: rimOf(PANE) },
     });
     this.downMat = pass(DOWN_FRAG, { uSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uFirst: { value: 0 } });
     this.upMat = pass(UP_FRAG, { uSrc: { value: null }, uPrev: { value: null }, uTexel: { value: new THREE.Vector2() }, uMix: { value: 0.6 } });
