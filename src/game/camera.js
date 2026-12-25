@@ -74,6 +74,14 @@ export const CAMERA_DEFAULTS = {
   threatDrift: 0.06,
   threatLag: 1.2,
 
+  /**
+   * How far the eye may be thrown from the seat, in metres. The spring decides
+   * how it moves inside that; this is the harness. A blow, or being swallowed,
+   * moves the ship further in one step than any spring should be asked to hide,
+   * and without it the pilot was left outside the cabin looking in.
+   */
+  headRoom: 0.30,
+
   /** Hard ceiling on how fast the view may rotate itself, degrees per second. */
   maxSelfTurnRate: 210,
 };
@@ -112,6 +120,7 @@ export class ShipCamera {
     this._tmp = new THREE.Vector3();
     this._q = new THREE.Quaternion();
     this._prevQuat = new THREE.Quaternion();
+    this._capQuat = new THREE.Quaternion();
     this._initialised = false;
 
     /** Set by the game when something large is close. { dir: Vector3, weight: 0..1 } */
@@ -177,6 +186,8 @@ export class ShipCamera {
     // one that trails only when you pull is what reads as mass.
     this.position.addScaledVector(ship.velocity, dt);
     this.position.lerp(this._target, 1 - Math.exp(-c.positionLag * dt));
+    const thrown = this._tmp.copy(this.position).sub(this._target), far = thrown.length();
+    if (far > c.headRoom) this.position.copy(this._target).addScaledVector(thrown, c.headRoom / far);
 
     // --- orientation -----------------------------------------------------
     // Slerp toward the ship's attitude. The lag is what makes the machine feel
@@ -201,7 +212,11 @@ export class ShipCamera {
     const maxStep = THREE.MathUtils.degToRad(c.maxSelfTurnRate) * dt;
     const step = before.angleTo(this.orientation);
     if (step > maxStep && step > 1e-6) {
-      this.orientation.copy(before).slerp(this.orientation, maxStep / step);
+      // Through a copy: slerping toward `this.orientation` after overwriting it
+      // with `before` goes nowhere, and froze the view for as long as it was
+      // more than about twenty degrees behind the ship.
+      this._capQuat.copy(this.orientation);
+      this.orientation.copy(before).slerp(this._capQuat, maxStep / step);
     }
 
     // --- shake -----------------------------------------------------------
@@ -254,6 +269,12 @@ export class ShipCamera {
     const m = new THREE.Matrix4().makeBasis(right, trueUp, fwd.clone().negate());
     this.orientation.setFromRotationMatrix(m);
   }
+
+  /** Put the eye straight in the seat on the next update: a new life, not a move. */
+  snap() { this._initialised = false; this.lean.set(0, 0, 0); this.threatOffset.set(0, 0, 0); }
+
+  /** Move with the ship when something moves it after this frame's update. */
+  carry(delta) { this.position.add(delta); this.camera.position.add(delta); }
 
   /** Recentre for the floating origin. */
   rebase(offset) {

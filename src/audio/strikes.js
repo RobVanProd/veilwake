@@ -101,8 +101,8 @@ export class StrikeAudio {
         break;
 
       case 'ram':
-        this._throat({ freqs: [74, 96], to: 0.5, noise: 1.0, cut: 2400, cutTo: 90, drive: 10, env: [[0.005, 1], [0.7, 0.0001]], pan, gain: 0.7 });
-        [331, 542, 907].forEach((f, i) => e.tone({ freq: f, type: 'triangle', gain: 0.09, attack: 0.002, decay: 0.7 - i * 0.15, pan }));
+        this._throat({ freqs: [74, 96], to: 0.5, noise: 1.0, cut: 3000, cutTo: 110, drive: 12, env: [[0.005, 1], [0.22, 0.6], [1.0, 0.0001]], pan, gain: 0.9 });
+        [331, 542, 907].forEach((f, i) => e.tone({ freq: f, type: 'triangle', gain: 0.16, attack: 0.002, decay: 0.9 - i * 0.15, pan }));
         break;
 
       case 'glass':
@@ -111,6 +111,8 @@ export class StrikeAudio {
 
       case 'dive':
         this._throat({ freqs: [46, 49], to: 0.5, noise: 0.5, cut: 260, cutTo: 50, env: [[0.6, 0.6], [3.2, 0.0001]], pan, gain: 0.6 * k });
+        // The part of it a laptop can play.
+        this._throat({ freqs: [208, 219, 312], to: 0.42, noise: 0.35, cut: 1100, cutTo: 160, drive: 5, env: [[0.5, 0.5], [2.4, 0.0001]], pan, gain: 0.22 * k });
         break;
 
       case 'screech':   // a Wake Hunter winding up
@@ -166,6 +168,10 @@ export class StrikeAudio {
         const g = 0.5 * heart * heart;
         e.tone({ freq: 56, glideTo: 34, glideTime: 0.1, gain: g, attack: 0.008, decay: 0.16 });
         e.tone({ freq: 48, glideTo: 30, glideTime: 0.1, gain: g * 0.7, attack: 0.008, decay: 0.2, when: e.time + 0.19 });
+        // The knock on the ribs. The two above are under 60 Hz, which is most of
+        // a heart and none of a laptop.
+        e.noise({ gain: g * 3.6, attack: 0.004, decay: 0.09, filter: 'bandpass', freq: 300, q: 1.1 });
+        e.noise({ gain: g * 2.4, attack: 0.004, decay: 0.11, filter: 'bandpass', freq: 240, q: 1.1, when: e.time + 0.19 });
       }
     }
     if (alarm > 0) {

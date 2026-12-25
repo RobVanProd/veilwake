@@ -49,6 +49,7 @@ export class Encounter {
     this.lines = [];
     this.onSay = null;
     this._seen = new Set();
+    this._was = new THREE.Vector3();
     this.reset();
   }
 
@@ -296,12 +297,15 @@ export class Encounter {
       c.gape = lerp(1, 0.15, smoothstep(0.15, 0.7, u));
       const depth = lerp(4, 46, u * u);
       V.set(c.position.x, c.position.y, c.position.z).addScaledVector(f, -depth);
+      const was = this._was.copy(s.position);
       s.position.lerp(V, 1 - Math.exp(-9 * dt));
+      if (this.shipCam) this.shipCam.carry(was.subVectors(s.position, was));
       s.velocity.set(c.velocity.x, c.velocity.y, c.velocity.z);
       s.angularVelocity.multiplyScalar(Math.exp(-1.2 * dt));
       // Turned to face the way out, which is closing.
       Q.setFromUnitVectors(V.set(0, 0, -1), f);
-      s.orientation.slerp(Q, 1 - Math.exp(-1.8 * dt));
+      // At a rate a head can follow, or the view is still catching up when it shuts.
+      s.orientation.rotateTowards(Q, 1.9 * dt);
     }
     if (u >= 1) this.done = true;
   }

@@ -664,6 +664,7 @@ export class Director {
       const f = s.forward, a = Math.atan2(-f.x, -f.z);
       s.orientation.set(0, Math.sin(a / 2), 0, Math.cos(a / 2));
       s.velocity.set(-Math.sin(a) * 70, 0, -Math.cos(a) * 70);
+      if (this.encounter.shipCam) this.encounter.shipCam.snap();
     }
     this.turnSky(0);
     const i = BEATS.findIndex((b) => b.key === this.cfg.restartAtBeat);

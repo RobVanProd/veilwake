@@ -263,7 +263,9 @@ function syncCreatureLights() {
       // at the lamp's ratio floods everything. Measured at 40000 lm through the
       // lamp's constant, the clamp pinned it at 9 and the frame's blown fraction
       // went from 7.3 to 20.9 percent — the whole canopy washed cyan.
-      intensity: Math.min(lm / 22000, 1.5),
+      //
+      // A discharge is the exception: for a third of a second it is meant to.
+      intensity: Math.min(lm / 22000, 1.5 + 5 * (c.flash || 0)),
       position: [c.position.x, c.position.y, c.position.z],
     });
   }
