@@ -28,7 +28,7 @@
 import * as THREE from 'three';
 import { CreatureView } from '../creatures.js';
 import { clamp, clamp01, lerp, smoothstep, approach, shortestAngle, TAU } from '../../core/math.js';
-import { BodyLighting, LocalLight, skinMaterial } from './skin.js';
+import { BodyLighting, LocalLight, skinMaterial, trackPixels, PIXEL_GLSL } from './skin.js';
 import { Spine, Wake, SPINE_GLSL } from './spine.js';
 import { Mesh, curve } from './forms.js';
 import { noise3, fbm3, hash2 } from './detail.js';
@@ -41,8 +41,8 @@ const NODES = 28;
 // ---------------------------------------------------------------------------
 
 /** Radius along the body, mouth shut and mouth open. Metres. */
-const R_REST = curve([[0, 3.2], [0.010, 7.6], [0.028, 11.6], [0.056, 14.4], [0.092, 13.6], [0.14, 11.4], [0.19, 11.6], [0.26, 14.2], [0.34, 15.4], [0.43, 13.6], [0.54, 10.2], [0.65, 7.2], [0.77, 4.5], [0.87, 2.7], [0.95, 1.3], [1, 0.15]]);
-const R_OPEN = curve([[0, 24.5], [0.010, 26.6], [0.028, 27.0], [0.056, 25.6], [0.092, 22.4], [0.14, 18.8], [0.19, 16.8], [0.26, 16.4], [0.34, 15.8], [0.43, 13.6], [0.54, 10.2], [0.65, 7.2], [0.77, 4.5], [0.87, 2.7], [0.95, 1.3], [1, 0.15]]);
+const R_REST = curve([[0, 3.2], [0.010, 7.6], [0.028, 11.6], [0.056, 14.4], [0.092, 13.6], [0.14, 10.8], [0.19, 11.0], [0.26, 13.0], [0.34, 13.8], [0.43, 12.2], [0.54, 9.4], [0.65, 6.8], [0.77, 4.5], [0.87, 2.7], [0.95, 1.3], [1, 0.15]]);
+const R_OPEN = curve([[0, 24.5], [0.010, 26.6], [0.028, 27.0], [0.056, 25.6], [0.092, 22.4], [0.14, 18.8], [0.19, 16.8], [0.26, 15.8], [0.34, 14.6], [0.43, 12.2], [0.54, 9.4], [0.65, 6.8], [0.77, 4.5], [0.87, 2.7], [0.95, 1.3], [1, 0.15]]);
 const WIDE = curve([[0, 1.02], [0.1, 1.06], [0.3, 0.94], [0.5, 0.78], [0.7, 0.56], [0.85, 0.42], [1, 0.4]]);
 const TALL = curve([[0, 0.98], [0.1, 0.94], [0.3, 1.04], [0.5, 1.12], [0.7, 1.2], [0.85, 1.35], [1, 1.4]]);
 
@@ -50,9 +50,9 @@ const TALL = curve([[0, 0.98], [0.1, 0.94], [0.3, 1.04], [0.5, 1.12], [0.7, 1.2]
 const THROAT_DEPTH = 104;
 const T_REST = curve([[0, 3.3], [4, 1.5], [12, 1.4], [30, 2.4], [60, 3.4], [104, 0]]);
 const T_OPEN = curve([[0, 24.0], [4, 22.4], [12, 19.2], [26, 16.2], [46, 13.2], [66, 10.6], [84, 7.8], [98, 5.0], [104, 0]]);
-/** The teeth climb the throat in one long screw, like the inside of an ear. */
+/** The teeth climb the throat in a double screw, like the inside of an ear. */
 const SCREW_PITCH = curve([[0, 9.5], [104, 15]]);
-const TEETH = 158;
+const TEETH = 210;
 
 const gauss = (x, w) => Math.exp(-(x * x) / (w * w));
 const bell = (x, a, b, c, d) => smoothstep(a, b, x) * (1 - smoothstep(c, d, x));
@@ -148,9 +148,9 @@ const LOBES = [
   { a: -0.60, s: 0.086, len: 96, w: 25, shape: 0.80, ragged: 0.10, is: EAR },
   { a: 0.66, s: 0.088, len: 78, w: 26, shape: 0.70, ragged: 0.34, is: EAR },
   // behind the ears, a mane of them, laid back along the neck
-  { a: 1.62, s: 0.098, len: 50, w: 25, shape: 0.55, ragged: 0.18, is: MANTLE },
-  { a: 2.52, s: 0.098, len: 43, w: 24, shape: 0.50, ragged: 0.26, is: MANTLE },
-  { a: -2.50, s: 0.098, len: 47, w: 24, shape: 0.55, ragged: 0.18, is: MANTLE },
+  { a: 1.62, s: 0.098, len: 42, w: 23, shape: 0.55, ragged: 0.20, is: MANTLE },
+  { a: 2.60, s: 0.100, len: 24, w: 17, shape: 0.50, ragged: 0.30, is: MANTLE },
+  { a: -2.55, s: 0.100, len: 30, w: 17, shape: 0.70, ragged: 0.22, is: MANTLE },
   { a: -1.60, s: 0.098, len: 29, w: 22, shape: 0.30, ragged: 0.70, is: MANTLE },
   // the lancet and its two spurs
   { a: 0.03, s: 0.036, len: 47, w: 8.5, shape: 1.0, ragged: 0.12, is: PLATE },
@@ -186,7 +186,7 @@ export function buildListener(q = 1) {
 
   // --- hull -----------------------------------------------------------------
   {
-    const nu = N(232), nv = N(92) & ~1, from = m.count, hh = new Float32Array((nu + 1) * (nv + 1));
+    const nu = N(216), nv = N(88) & ~1, from = m.count, hh = new Float32Array((nu + 1) * (nv + 1));
     m.sheet({ nu, nv, wrap: true, uAt: (t) => Math.pow(t, 1.22), vert(s, v, o, i, j) {
       const a = v * TAU, x = Math.sin(a), y = Math.cos(a), k = hide(s, around(a));
       hh[i * (nv + 1) + j] = k.h; if (j === 0) hh[i * (nv + 1) + nv] = k.h;
@@ -206,7 +206,7 @@ export function buildListener(q = 1) {
   const screw = (d) => { let t = 0; for (let k = 0; k < 16; k++) t += (d / 16) / SCREW_PITCH(d * (k + 0.5) / 16); return t * TAU; };
   const throat = (d, a, open) => {
     const R = (open ? T_OPEN : T_REST)(d);
-    const ridge = Math.pow(0.5 + 0.5 * Math.cos(a - screw(d)), 1.6), fold = Math.pow(1 - Math.abs(Math.sin(a * 9 + 0.5 * Math.sin(d * 0.2))), 2);
+    const ridge = Math.pow(0.5 + 0.5 * Math.cos(2 * (a - screw(d) * 0.5)), 1.6), fold = Math.pow(1 - Math.abs(Math.sin(a * 9 + 0.5 * Math.sin(d * 0.2))), 2);
     const lump = fbm3(d * 0.16, Math.cos(a) * 3, Math.sin(a) * 3, 91, 3);
     return { r: Math.max(0, R - (open ? 1 : 0.12) * Math.min(1, R / 8) * (ridge * 2.7 - 1.2 + fold * 0.9 + lump * 1.3)), ridge, fold };
   };
@@ -219,7 +219,7 @@ export function buildListener(q = 1) {
     o.skin = [(0.30 + 0.70 * e.ridge) * (1 - 0.5 * e.fold) * (0.25 + 0.75 * deep), 0.22 * deep, 1, 0];
     o.tone = [0, 0, 0.6, Math.max(u, 0.004)];
   } });
-  // --- teeth: one unbroken screw of them, some broken -----------------------
+  // --- teeth: two screws of them, one inside the other, some broken -----------------------
   const tooth = (d, a, len, wid, bend, nu, nv, stain) => {
     const e = throat(d, a, true), c = throat(d, a, false), x = Math.sin(a), y = Math.cos(a), s = d / L;
     // Forward at the lips, inward further down, raked back at the bottom.
@@ -239,13 +239,12 @@ export function buildListener(q = 1) {
       o.skin = [0.35 + 0.65 * smoothstep(0, 0.35, t), 0.25 * t, 1 - smoothstep(0.03, 0.12, t), 1]; o.tone = [0, 0, stain, Math.max(d / THROAT_DEPTH, 0.004)];
     } });
   };
-  for (let k = 0, d = 1.2, a = 0; k < TEETH && d < 88; k++) {
-    const R = T_OPEN(d), r = hash2(k, 1, 77), r2 = hash2(k, 2, 77);
-    const gap = 2.5 + 1.3 * r - d * 0.006;
-    a += gap / R; d += SCREW_PITCH(d) * (gap / R) / TAU;
+  for (const start of [0, PI]) for (let k = 0, d = 0.6, a = start; k < TEETH / 2 && d < 88; k++) {
+    const id = k + (start ? 500 : 0), R = T_OPEN(d), r = hash2(id, 1, 77), r2 = hash2(id, 2, 77), gap = 2.7 + 1.5 * r - d * 0.006;
+    a += gap / R; d += 2 * SCREW_PITCH(d) * (gap / R) / TAU;
     if (r2 < 0.09 || (q < 0.4 && k % 2)) continue;
-    const big = lerp(8.6, 3.6, smoothstep(0, 60, d)) * (0.62 + 0.75 * hash2(k, 3, 77)) * (r2 > 0.93 ? 0.4 : 1);
-    tooth(d + (r - 0.5) * 1.6, a, big, 0.42 + 0.052 * big, 0.34 + 0.45 * r, N(7), N(7, 4), 0.35 + 0.65 * hash2(k, 4, 77));
+    const big = lerp(8.4, 3.4, smoothstep(0, 60, d)) * (0.55 + 0.85 * hash2(id, 3, 77)) * (r2 > 0.93 ? 0.4 : 1);
+    tooth(d + (r - 0.5) * 1.8, a, big, 0.40 + 0.050 * big, 0.34 + 0.5 * r, N(6), N(7, 4), 0.35 + 0.65 * hash2(id, 4, 77));
   }
 
   // --- lobes ----------------------------------------------------------------
@@ -282,13 +281,14 @@ export function buildListener(q = 1) {
   });
 
   // --- the ribbon down its back, and the one under the tail -------------------
-  for (const [sg, s0, s1, tall, ph] of [[1, 0.24, 1.16, 19, 0], [-1, 0.60, 1.16, 8, 3]]) {
+  for (const [sg, s0, s1, tall, ph] of [[1, 0.22, 1.19, 16, 0], [-1, 0.66, 1.13, 6, 3]]) {
     const nu = N(190), nv = N(8);
     m.sheet({ nu, nv, vert(u, v, o) {
       const s = lerp(s0, s1, u), sc = Math.min(s, 1), r = Math.max(0, R_REST(sc) * TALL(sc) - 0.6);
       const ray = Math.pow(0.5 + 0.5 * Math.cos(TAU * s * 46), 3);
       const torn = 0.62 * Math.max(0, fbm3(s * 9, ph, 1, 201, 2) + 0.12) + 0.10 * Math.pow(Math.abs(noise3(s * 60, ph, 2, 202)), 2) + 0.7 * bell(s, 0.40, 0.42, 0.46, 0.50) * (sg > 0 ? 1 : 0);
-      const top = tall * smoothstep(0, 0.16, u) * lerp(1, 0.30, smoothstep(0.35, 0.8, u)) * (1 - smoothstep(0.72, 1, u) * 0.9) * (1 - clamp01(torn) * 0.75) * (0.95 + 0.06 * ray);
+      // Highest over the shoulder, then a rag that outlasts the body it is sewn to.
+      const top = tall * smoothstep(0, 0.10, u) * lerp(1, 0.52, smoothstep(0.12, 0.5, u)) * (1 - 0.75 * smoothstep(0.88, 1, u)) * (1 - clamp01(torn) * 0.75) * (0.95 + 0.06 * ray);
       o.p = [v * v * 1.4 * Math.sin(s * 75) + 0.35 * ray * (1 - v), sg * (r + v * top), -v * v * top * 0.8]; o.s = s; o.kind = KIND.RIBBON; o.u = u; o.v = v;
       o.aux[0] = sg; o.aux[1] = ray; o.aux[2] = v * top; o.aux[3] = 0;
       o.skin = [0.45 + 0.55 * v, clamp01(v * 1.3) * (1 - 0.75 * ray), 0, 0]; o.tone = [0, 0, 1, 0];
@@ -335,7 +335,7 @@ uniform mat4 uBody;
 uniform vec4 uLobeA[LOBE_N];   // angle, hinge radius, length, half width
 uniform vec4 uLobeB[LOBE_N];   // angle from forward at the hinge, curl, cup, spread
 uniform float uTime, uGape, uFan, uSwell, uSwim;
-uniform float uPixel;          // metres per pixel per metre of distance
+${PIXEL_GLSL}
 ${SPINE_GLSL}
 /** A lobe's midrib: an arc of constant curvature in the plane of its hinge. */
 vec2 lobe_mid(float phi, float c, float u) {
@@ -386,7 +386,7 @@ const VERTEX = /* glsl */`
     vec3 cc; vec4 qq; spine_at(s, cc, qq);
     vec3 at = (uBody * vec4(cc + q_rot(qq, a), 1.0)).xyz;
     // Never thinner than the pixel it lands on; fainter instead, below.
-    float r = length(position.xy), least = 0.6 * uPixel * distance(at, cameraPosition);
+    float r = length(position.xy), least = 0.6 * pixel_at(at);
     p = a + (sx * position.x + sy * position.y) * max(1.0, least / max(r, 1e-3)); n = normalize(sx * normal.x + sy * normal.y + 1e-5);
     vSkin.x = clamp(r / least, 0.25, 1.0);
     vRest = vec3(position.xy, u * aAux.z); vRestN = vec3(normal.xy, 0.0);
@@ -417,24 +417,24 @@ const SURFACE = /* glsl */`
   Detail g = detail3(vRest / 9.0, rn, D_GROWTH), v = detail3(vRest / 17.0, rn, D_VEIN);
   float hidey = (1.0 - gum) * (1.0 - bone);
   float grow = smoothstep(0.25, 0.75, vTone.x + 0.5 * (a.a - 0.5)) * g.a * hidey;
-  vec3 grad = (a.g * 0.85 + b.g * 0.55) * hidey + f.g * 0.8 * gum + g.g * 1.3 * grow + v.g * 0.35 * vTone.z * hidey;
+  vec3 grad = (a.g * 0.85 + b.g * 0.55) * hidey + f.g * 1.1 * gum + g.g * 1.3 * grow + v.g * 0.35 * vTone.z * hidey;
 
   if (kind == 0) {
     s.N = tilt(s.N, mat3(uBody) * q_rot(vPose, grad));
     float under = smoothstep(-0.15, -0.85, vRestN.y);
-    vec3 hide = mix(vec3(0.028, 0.029, 0.031), vec3(0.088, 0.078, 0.078), under * 0.8);
-    hide *= 0.45 + 1.1 * a.a; hide = mix(hide, vec3(0.055, 0.038, 0.045), 0.6 * smoothstep(0.5, 0.9, v.a) * vTone.z);
+    vec3 hide = mix(vec3(0.013, 0.014, 0.016), vec3(0.046, 0.040, 0.041), under * 0.8);
+    hide *= 0.45 + 1.1 * a.a; hide = mix(hide, vec3(0.030, 0.018, 0.022), 0.6 * smoothstep(0.5, 0.9, v.a) * vTone.z);
     hide *= mix(0.55, 1.15, a.h) * mix(0.7, 1.1, b.h);
-    hide = mix(hide, vec3(0.145, 0.120, 0.118) * (0.6 + 0.7 * b.h), vTone.y * 0.8);
-    hide = mix(hide, mix(vec3(0.030, 0.032, 0.028), vec3(0.20, 0.195, 0.165), g.h), grow);
+    hide = mix(hide, vec3(0.082, 0.066, 0.064) * (0.6 + 0.7 * b.h), vTone.y * 0.8);
+    hide = mix(hide, mix(vec3(0.014, 0.015, 0.013), vec3(0.115, 0.110, 0.092), g.h), grow);
     // In the mouth. Raw at the lips, nearly black by the time it matters.
     float deep = vTone.w;
-    vec3 raw = mix(vec3(0.150, 0.040, 0.046), vec3(0.046, 0.012, 0.024), smoothstep(0.02, 0.55, deep));
-    raw *= 0.45 + 0.95 * f.h; raw = mix(raw, vec3(0.20, 0.135, 0.13), 0.35 * smoothstep(0.62, 0.95, f.a));
+    vec3 raw = mix(vec3(0.066, 0.015, 0.018), vec3(0.020, 0.0045, 0.009), smoothstep(0.02, 0.5, deep));
+    raw *= 0.35 + 1.1 * f.h; raw = mix(raw, vec3(0.105, 0.066, 0.062), 0.35 * smoothstep(0.62, 0.95, f.a));
     s.albedo = mix(hide, raw, gum);
     float t = vPart.w;
     float grain = detail2(vec2(vRest.x * 0.9 + vRest.y * 0.7, t * 0.22), D_HIDE).h;
-    vec3 ivory = mix(vec3(0.085, 0.050, 0.030), vec3(0.40, 0.345, 0.245), smoothstep(0.02, 0.7, t)) * (0.45 + 0.75 * grain) * mix(1.0, 0.5, vTone.z);
+    vec3 ivory = mix(vec3(0.050, 0.026, 0.016), vec3(0.30, 0.25, 0.17), smoothstep(0.02, 0.7, t)) * (0.45 + 0.75 * grain) * mix(1.0, 0.5, vTone.z);
     s.albedo = mix(s.albedo, mix(ivory, raw, gum), bone);
     s.inside = mix(vec3(0.20, 0.055, 0.040), vec3(0.42, 0.075, 0.055), gum);
     s.rough = mix(mix(0.62, 0.45, a.h), 0.42, max(gum, bone)) + 0.3 * grow; s.coat = mix(0.55 + 0.45 * (1.0 - a.h), 1.0, gum) * (1.0 - 0.7 * grow);
@@ -451,34 +451,35 @@ const SURFACE = /* glsl */`
     float keep, k2;
     // The face of it is gilled, like the underside of a mushroom, and crossed
     // near the root by ridges that close on the mouth.
-    bool ear = vTone.w < 0.12; float across = vRest.x - 60.0 * floor(vRest.x / 60.0 + 0.5), along = vRest.y;
+    bool ear = vTone.w < 0.12, fin = vTone.w > 0.4 && vTone.w < 0.6; float gill = fin ? 0.0 : 1.0; float across = vRest.x - 60.0 * floor(vRest.x / 60.0 + 0.5), along = vRest.y;
     float lam = ridges(across / 1.35 + 0.35 * (v.a - 0.5), 1.6, keep);
     float cx = ear ? along / 4.6 - 0.010 * across * across : along / 2.6 - 0.02 * across * across;
     float coch = ridges(cx, 2.0, k2) * (ear ? smoothstep(1.0, 0.75, u) * smoothstep(1.0, 0.7, abs(t)) : smoothstep(0.6, 0.15, u));
-    if (ear) lam *= smoothstep(0.42, 0.15, u); 
+    if (ear) lam *= smoothstep(0.42, 0.15, u);
+    if (fin) { lam = 0.5; coch = 0.5; }
     // The sheet's own axes, from how its coordinates run across the screen.
     vec3 px = dFdx(vP), py = dFdy(vP); vec2 qx = dFdx(vRest.xy), qy = dFdy(vRest.xy); float dt = qx.x * qy.y - qx.y * qy.x;
     vec3 T = normalize((px * qy.y - py * qx.y) * sign(dt) + 1e-6), W = normalize((py * qx.x - px * qy.x) * sign(dt) + 1e-6);
     vec2 g2 = (a.g.xy * (face ? 0.35 : 1.0) + b.g.xy * 0.35 + v.g.xy * 0.7);
-    if (face) g2 += vec2(-sin(6.2831853 * (across / 1.35)) * 0.8 * keep * (ear ? smoothstep(0.42, 0.15, u) : 1.0) * smoothstep(0.02, 0.15, u),
+    if (face) g2 += gill * vec2(-sin(6.2831853 * (across / 1.35)) * 0.8 * keep * (ear ? smoothstep(0.42, 0.15, u) : 1.0) * smoothstep(0.02, 0.15, u),
                          -sin(6.2831853 * cx) * (ear ? 1.1 : 0.8) * k2 * (ear ? smoothstep(1.0, 0.75, u) * smoothstep(1.0, 0.7, abs(t)) : smoothstep(0.6, 0.15, u)));
     s.N = tilt(s.N, T * g2.x + W * g2.y);
-    vec3 outer = vec3(0.030, 0.033, 0.036) * (0.5 + 1.0 * a.a) * mix(0.6, 1.1, a.h);
-    vec3 inner = mix(vec3(0.105, 0.052, 0.054), vec3(0.125, 0.086, 0.078), u) * (0.55 + 0.35 * lam * keep + 0.4 * coch * k2 + 0.25 * (1.0 - keep)) * (0.7 + 0.6 * a.a);
+    vec3 outer = vec3(0.016, 0.016, 0.018) * (0.5 + 1.0 * a.a) * mix(0.6, 1.1, a.h);
+    vec3 inner = mix(vec3(0.044, 0.019, 0.024), vec3(0.036, 0.030, 0.034), u) * (0.55 + 0.35 * lam * keep + 0.4 * coch * k2 + 0.25 * (1.0 - keep)) * (0.7 + 0.6 * a.a);
     s.albedo = face ? inner : outer;
-    s.albedo = mix(s.albedo, vec3(0.050, 0.014, 0.020), 0.75 * v.a * v.a);
-    s.albedo = mix(s.albedo, vec3(0.17, 0.165, 0.14) * g.h, face ? 0.0 : grow);
-    s.inside = mix(vec3(0.44, 0.125, 0.070), vec3(0.40, 0.24, 0.17), u) * (1.0 - 0.85 * v.a) * (face ? 0.65 + 0.6 * coch * k2 : 1.0);
+    s.albedo = mix(s.albedo, vec3(0.022, 0.006, 0.009), 0.75 * v.a * v.a);
+    s.albedo = mix(s.albedo, vec3(0.10, 0.095, 0.08) * g.h, face ? 0.0 : grow);
+    s.inside = mix(vec3(0.24, 0.042, 0.028), vec3(0.15, 0.075, 0.062), u) * (1.0 - 0.85 * v.a) * (face ? 0.65 + 0.6 * coch * k2 : 1.0);
     if (face) s.ao *= mix(1.0, 0.42 + 0.75 * lam, keep * 0.8 * (ear ? smoothstep(0.42, 0.15, u) : 1.0)) * mix(1.0, 0.40 + 0.7 * coch, k2 * 0.85);
     s.rough = 0.55; s.coat = face ? 0.75 : 0.5; s.coatRough = 0.32;
     // Holes. Old ones, and more of them toward the edge.
     float worn = smoothstep(0.52, 1.0, max(abs(t), u));
     if (a.a * 0.55 + wear(vRest) < 0.30 * worn * worn) discard;
   } else if (kind == 2) {
-    s.albedo = mix(vec3(0.060, 0.050, 0.052), vec3(0.16, 0.14, 0.13), vTone.y) * vSkin.x; s.inside = vec3(0.34, 0.20, 0.16); s.thin = 0.5;
+    s.albedo = mix(vec3(0.016, 0.013, 0.014), vec3(0.060, 0.050, 0.046), vTone.y) * vSkin.x; s.inside = vec3(0.20, 0.10, 0.075) * vSkin.x; s.thin = 0.4; s.coat = 0.4 * vSkin.x;
   } else {
     s.N = tilt(s.N, mat3(uBody) * q_rot(vPose, vec3(0.0, a.g.y + 0.5 * v.g.y, a.g.z + 0.5 * v.g.z) * 0.8));
-    s.albedo = vec3(0.032, 0.034, 0.038) * (0.5 + a.a); s.inside = vec3(0.36, 0.15, 0.10) * (1.0 - 0.8 * v.a); s.rough = 0.5;
+    s.albedo = vec3(0.016, 0.017, 0.019) * (0.5 + a.a); s.inside = vec3(0.24, 0.085, 0.052) * (1.0 - 0.8 * v.a); s.rough = 0.5;
     if (a.a * 0.6 + wear(vRest) < 0.34 * smoothstep(0.35, 1.0, vPart.w)) discard;
   }
 `;
@@ -503,7 +504,7 @@ export class ListenerView extends CreatureView {
       uBody: { value: this.object3D.matrixWorld },
       uLobeA: { value: this.lobes.map((l) => l.a) }, uLobeB: { value: this.lobes.map((l) => l.b) },
       uTime: { value: 0 }, uGape: { value: 0 }, uFan: { value: 0 }, uSwell: { value: 0 }, uSwim: { value: 0 },
-      uPixel: { value: 1.2 / 1080 },
+      uViewH: { value: 1080 },
     };
     this.material = skinMaterial({
       lighting: this.lighting, local: this.local, pars: PARS, vertex: VERTEX,
@@ -512,6 +513,7 @@ export class ListenerView extends CreatureView {
     });
     this.lods = { near: lod('near', 1), mid: lod('mid', 0.5), far: lod('far', 0.26) };
     this.mesh = new THREE.Mesh(this.lods.near, this.material);
+    trackPixels(this.mesh, u.uViewH);
     this.object3D.add(this.mesh);
 
     this.open = 0.1; this.fan = 0; this.swell = 0; this.swim = 0; this.pitch = 0; this.aim = 0; this.phase = 0;
@@ -529,7 +531,7 @@ export class ListenerView extends CreatureView {
     this.open = approach(this.open, want, going ? 4 : 0.55, dt);
     this.fan = approach(this.fan, still, 0.5, dt);
     this.swell = approach(this.swell, c.callActive || phase === 'swell' ? 1 : 0, 0.7, dt);
-    this.swim = approach(this.swim, still || going ? 0 : clamp01(0.35 + speed / 26), still || going ? 1.6 : 0.4, dt);
+    this.swim = approach(this.swim, still || going ? 0 : clamp01(0.55 + speed / 40), still || going ? 1.6 : 0.4, dt);
     this.phase = (this.phase + dt * (0.055 + 0.0035 * Math.min(speed, 40)) * this.swim) % 1;
 
     // Nose up or down: the simulation's word if it has one, else the way it is going.
@@ -556,15 +558,15 @@ export class ListenerView extends CreatureView {
     const coil = smoothstep(0, 0.45, strike) * (1 - smoothstep(0.5, 0.75, strike));
     const slack = 1 - 0.85 * smoothstep(0.45, 0.8, strike);
     for (let i = 0; i < n; i++) {
-      const s = i / (n - 1), tail = s * s, neck = 1 - smoothstep(0, 0.3, s), ph = TAU * (s * 1.3 - this.phase);
+      const s = i / (n - 1), neck = 1 - smoothstep(0, 0.3, s), ph = TAU * (s * 1.45 - this.phase);
       k.at(s * L, heading);
       sp.yaw[i] = k.a
-        + slack * w * (0.03 + 0.55 * tail) * Math.sin(ph)
+        + slack * w * (0.04 + 0.75 * s) * Math.sin(ph)
         + slack * 0.10 * smoothstep(0.55, 0.68, s)               // an old break, healed crooked
         + this.aim * neck
         + coil * 1.15 * Math.sin(TAU * s * 1.35) * (1 - 0.5 * s);
       sp.pitch[i] = k.b
-        + slack * w * (0.02 + 0.40 * tail) * Math.sin(ph * 0.82 + 1.9)
+        + slack * w * (0.03 + 0.62 * s) * Math.sin(ph * 0.86 + 1.9)
         + slack * (0.10 * smoothstep(0.55, 1, s) + 0.05 * neck * Math.sin(t * 0.21))
         + coil * 0.35 * Math.sin(TAU * s * 1.1);
       sp.roll[i] = 0.16 * smoothstep(0.5, 0.75, s) + slack * w * 0.10 * Math.sin(TAU * (s * 0.7 - this.phase)) - this.aim * 0.35 * neck;

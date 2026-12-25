@@ -20,8 +20,15 @@ import { bakeDetail } from './detail.js';
 
 /** Lamps, strikes and lures a single body can be lit by at once. */
 export const BODY_LIGHTS = 4;
-/** Radiance to irradiance, the same gain main.js gives the scene's own lights. */
+/** Radiance to irradiance for the lamps: the gain main.js gives the scene's lights. */
 const LIGHT_GAIN = 5.0;
+/**
+ * And for the luminaries, less than half that. At the full figure a body on the
+ * lit side of a cloud came out brighter than the cloud, and an animal you can
+ * see that well is a specimen. Darker than its background from anywhere, with
+ * the wet edges and whatever a lamp finds doing the rest.
+ */
+const SKY_GAIN = 2.0;
 
 const shared = new WeakMap();
 let detail = null;
@@ -57,7 +64,7 @@ export class BodyLighting {
     for (let i = 0; i < 3; i++) {
       const L = ls[i], d = this.uniforms.uSunDir3.value[i], c = this.uniforms.uSunCol3.value[i];
       if (!L) { c.set(0, 0, 0); continue; }
-      d.copy(L.dir); c.copy(L.color).multiplyScalar(L.intensity * LIGHT_GAIN);
+      d.copy(L.dir); c.copy(L.color).multiplyScalar(L.intensity * SKY_GAIN);
     }
     return this;
   }
@@ -140,6 +147,20 @@ export class LocalLight {
     return this;
   }
 }
+
+/** Height in pixels of whatever is being drawn into, for things thinner than one. */
+const _vp = new THREE.Vector4();
+export function trackPixels(mesh, uniform) {
+  mesh.onBeforeRender = (renderer) => {
+    const rt = renderer.getRenderTarget();
+    uniform.value = rt ? rt.height : renderer.getCurrentViewport(_vp).w;
+  };
+}
+/** Metres per pixel at a world position. Needs uViewH. */
+export const PIXEL_GLSL = /* glsl */`
+uniform float uViewH;
+float pixel_at(vec3 p) { return 2.0 * distance(p, cameraPosition) / (projectionMatrix[1][1] * uViewH); }
+`;
 
 /** Shared by every body's vertex shader: what the fragment side expects. */
 export const SKIN_VARYINGS = /* glsl */`
