@@ -168,7 +168,7 @@ const VERTEX = /* glsl */`
   // True to size within reach of a lamp. Past that, one of these is a knot of them.
   float true_ = 0.42 * mix(0.75, 1.35, k.z), knot = mix(true_, 3.0 * mix(0.6, 1.4, k.z), smoothstep(40.0, 380.0, far)), len = max(knot, 1.55 * px), cover = clamp(knot / len, 0.0, 1.0);
   if (passing) { len = true_; cover = clamp(len / (1.1 * px), 0.0, 1.0); len = max(len, 1.1 * px) * step(length(at), uRadius) * smoothstep(114.0, 92.0, far); }
-  float tail = position.z < -0.3 ? 0.30 * sin(uTime * 17.0 + k.x * 50.0) : 0.0, fat = mix(1.0, 3.2, smoothstep(250.0, 1500.0, far));
+  float tail = position.z < -0.3 ? 0.30 * sin(uTime * 17.0 + k.x * 50.0) : 0.0, fat = mix(1.0, 2.1, smoothstep(250.0, 1500.0, far));
   vec3 p = sr * (position.x * fat + tail * 0.3) + up * position.y + fwd * position.z;
   vP = a + p * len; vN = normalize(up + sr * position.x * 2.0); vPose = vec4(0.0, 0.0, 0.0, 1.0);
   vRest = position; vRestN = vec3(0.0, 1.0, 0.0); vPart = vec4(0.0); vSkin = vec4(1.0, 0.0, 0.0, 0.0); vTone = vec4(0.0);
@@ -275,7 +275,7 @@ export class ChoirView extends CreatureView {
     for (let i = 0; i < PULSES; i++) u.uPulse.value[i].w = Math.min(t - this.pulses[i], 99);
 
     // Fewer as it thins, and fewer as it gets small enough that they would pile up.
-    const angle = clamp01(1.9 * R / Math.max(d, 1));
+    const angle = clamp01(0.8 * R / Math.max(d, 1));
     this.geometry.instanceCount = Math.round(COUNT * lerp(0.42, 1, this.thick) * lerp(0.12, 1, angle));
     this.lighting.sync(ctx.clouds);
     // Lit as it is near the eye, if the eye is inside it, else as it is at its edge.
