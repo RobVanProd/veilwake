@@ -144,7 +144,7 @@ export function run() {
   add('an attack replays exactly', a.lateral === b.lateral && a.warn === b.warn, 'identical', `${f(a.lateral, 6)} and ${f(b.lateral, 6)}`);
 
   hunters(add); lantern(add);
-  return { pass: results.filter((r) => r.ok).length, fail: results.filter((r) => !r.ok).length, results };
+  return { pass: results.filter((r) => r.ok).length, fail: results.filter((r) => !r.ok), results };
 }
 
 function hunters(add) {

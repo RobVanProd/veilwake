@@ -46,7 +46,10 @@ const suites = document.getElementById('suites');
 let pass = 0, fail = 0;
 
 function render(title, r, note) {
-  pass += r.pass; fail += r.fail.length;
+  // Counted from the results and not from what a suite says about itself: one that
+  // returned `fail` as a number made the total NaN, NaN is falsy, and the page
+  // said "all passed" over a suite that could not run.
+  for (const x of r.results) { if (x.ok) pass += 1; else fail += 1; }
   const h = document.createElement('h2');
   h.textContent = title + (note ? ` — ${note}` : '');
   suites.appendChild(h);
