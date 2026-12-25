@@ -203,6 +203,9 @@ const DEFAULTS = {
    *  anchor table in CREATURE_BEHAVIOR_CONTRACT.md §3.2, never derived from
    *  `intensity`; see the header on why the two scales stay apart. */
   photicLm: 0,
+  /** Scales what is drawn and nothing else. The signature reads `intensity`, so
+   *  a lamp can be made kinder to look past without becoming harder to see. */
+  drawGain: 1,
   on: true,
   key: '',
 };
@@ -229,6 +232,7 @@ class Light {
       pin: DEFAULTS.pin,
       signature: DEFAULTS.signature,
       photicLm: DEFAULTS.photicLm,
+      drawGain: DEFAULTS.drawGain,
       on: DEFAULTS.on,
       key: DEFAULTS.key,
     });
@@ -242,7 +246,7 @@ class Light {
     if (p.color) setVec(this.color, p.color);
     if (p.cone) this.cone = { inner: p.cone.inner ?? this.cone.inner, outer: p.cone.outer ?? this.cone.outer };
     for (const k of ['kind', 'intensity', 'radius', 'shadow', 'shadowRange', 'reach',
-                     'priority', 'pin', 'signature', 'photicLm', 'on', 'key']) {
+                     'priority', 'pin', 'signature', 'photicLm', 'drawGain', 'on', 'key']) {
       if (p[k] !== undefined) this[k] = p[k];
     }
     return this;
@@ -484,12 +488,13 @@ export class LightRegistry {
       const cosOuter = spot ? Math.cos(l.cone.outer) : OMNI_COS_OUTER;
       const cosInner = spot ? Math.cos(Math.min(l.cone.inner, l.cone.outer - 1e-3)) : OMNI_COS_INNER;
       const range = l.range();
+      const k = l.intensity * (l.drawGain ?? 1);
 
       u.uLightPos.value[i].set(
         l.position[0] - origin.x, l.position[1] - origin.y, l.position[2] - origin.z,
         1 / Math.max(l.radius, 0.01));
       u.uLightCol.value[i].set(
-        l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity,
+        l.color[0] * k, l.color[1] * k, l.color[2] * k,
         l._shadowThisFrame || 0);
       u.uLightDir.value[i].set(l.direction[0], l.direction[1], l.direction[2], cosOuter);
       u.uLightPar.value[i].set(cosInner, range * range, Math.max(l.shadowRange, 1), 0);

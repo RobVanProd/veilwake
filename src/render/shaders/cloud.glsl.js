@@ -72,7 +72,8 @@ uniform vec3  uDetailAdvect;
 uniform vec3  uWeatherAdvect;
 uniform vec4  uBreath;       // two travelling-wave phases, two amplitudes
 uniform vec2  uCoverage;     // gain, bias
-uniform vec2  uErosion;      // detail strength, unused second slot
+uniform vec2  uErosion;      // detail strength, how fast coverage falls with height
+uniform float uMicro;        // strength of the near-field octave; rendering only
 uniform float uDensityScale;
 
 // Holes. One volume in mass space holds every one of them; see render/carve.js.
@@ -81,6 +82,9 @@ uniform vec3  uCarveCentre;  // window centre, cloud space
 uniform vec3  uCarveHalf;    // window half extent, metres
 uniform vec3  uCarvePeriodInv;
 uniform float uCarveOn;
+uniform float uBillowOn;     // some of it is cloud that was not there before
+uniform vec3  uBillowCentre; // and this is the box all of that is in
+uniform vec3  uBillowHalf;
 
 const float VW_TAU = 6.28318530718;
 
@@ -88,9 +92,21 @@ float vw_remap(float v, float lo, float hi) {
   return clamp((v - lo) / max(hi - lo, 1e-5), 0.0, 1.0);
 }
 
+// The weather map is a plan view, and reading it straight down made every cloud
+// an extrusion of one: vertical walls with a texture on them. Sliding the lookup
+// with height bends the column, so masses lean, overhang and pinch. The
+// horizontal terms are whole cycles per ORIGIN_QUANTUM, or recentring would tear
+// the sky; the frequencies are shared with weatherWarp() in clouds.js.
 vec4 vw_weather(vec3 p) {
-  return texture(uWeather, (p.xz + uWeatherAdvect.xz) * uPeriodInv.z);
+  vec2 q = vec2(
+    230.0 * sin(p.y * 0.0035 + p.z * 0.00115048544) + 105.0 * sin(p.y * 0.0083 + p.x * 0.00278033981 + 2.1),
+    230.0 * sin(p.y * 0.0031 + p.x * 0.00105461165 + 1.3) + 105.0 * sin(p.y * 0.0077 + p.z * 0.00297208738));
+  return texture(uWeather, (p.xz + q + uWeatherAdvect.xz) * uPeriodInv.z);
 }
+
+// Coverage before the breathing. Falls with height, so a mass is broad at the
+// base and domed at the top instead of being the same width all the way up.
+float vw_cover(float w, float h) { return w * uCoverage.x + uCoverage.y - uErosion.y * h; }
 
 float vw_heightFraction(vec3 p) {
   return clamp((p.y - uLayer.x) * uLayer.w, 0.0, 1.0);
@@ -108,40 +124,13 @@ float vw_heightGradient(float h, float form) {
   return mix(a, tower, clamp(form * 2.0 - 1.0, 0.0, 1.0));
 }
 
-// Conservative emptiness test for the empty-space search.
-//
-// Substitutes the maximum possible value for the shape term and the maximum
-// possible swing of the breathing, so it can only ever over-report cloud, never
-// miss it. One texture fetch and no shape sample, and — the point of the whole
-// thing — it reads a field that varies over hundreds of metres rather than tens,
-// which is what makes a long stride safe.
-//
-// The previous version simply evaluated the full density at a point and strode
-// on. It stepped over anything smaller than its stride, and since the stride is
-// offset per pixel by the dither, the misses were different in each pixel and
-// came out as speckle across the body of every cloud. That failure is invisible
-// in a wireframe and obvious in a capture.
-bool vw_possible(vec3 p, float soft) {
-  vec4 w = vw_weather(p);
-  float cov = clamp(w.r * uCoverage.x + uCoverage.y + uBreath.z + uBreath.w, 0.0, 1.0);
-  float grad = vw_heightGradient(vw_heightFraction(p), w.g);
-  return grad > 1.0 - cov - soft * 0.5;
+// Metres to the nearest place there could be pushed-up vapour, 0 inside it.
+float vw_toBillow(vec3 p) {
+  if (uBillowOn < 0.5) return 1e6;
+  vec3 q = abs(p - uBillowCentre) - uBillowHalf;
+  return max(max(q.x, max(q.y, q.z)), 0.0);
 }
 
-// Density at a point in cloud space, in [0, uDensityScale].
-//
-// detailLod is 0 (skip the fine texture entirely) to 1 (full erosion). The
-// shadow march and the empty-space search both pass 0, which is safe in one
-// direction only: erosion can only remove density, so a zero-detail test never
-// reports empty where the full evaluation would report cloud.
-//
-// soft widens the remap windows, which lowers the contrast of the field. It is a
-// rendering approximation and nothing else: a step three hundred metres long
-// through a two hundred metre deck either hits or misses, and jittering which
-// one it does turns the deck into a field of dots. Lowering contrast with range
-// makes a single sample representative of the volume it stands for, which is
-// what a properly prefiltered field would give and is roughly a hundred times
-// cheaper. Gameplay queries always pass 0, so the CPU field is the sharp one.
 /**
  * How much vapour has been pushed out of a point, and how much piled up there.
  *
@@ -159,14 +148,54 @@ vec2 vw_hole(vec3 p) {
   return vec2(max(v, 0.0) * (1.0 / 95.0), max(-v, 0.0) * (1.0 / 63.0)) * inside;
 }
 
+// Conservative emptiness test for the empty-space search.
+//
+// Substitutes the maximum possible value for the shape term and the maximum
+// possible swing of the breathing, so it can only ever over-report cloud, never
+// miss it. One texture fetch and no shape sample, and — the point of the whole
+// thing — it reads a field that varies over hundreds of metres rather than tens,
+// which is what makes a long stride safe.
+//
+// The previous version simply evaluated the full density at a point and strode
+// on. It stepped over anything smaller than its stride, and since the stride is
+// offset per pixel by the dither, the misses were different in each pixel and
+// came out as speckle across the body of every cloud. That failure is invisible
+// in a wireframe and obvious in a capture.
+bool vw_possible(vec3 p, float soft) {
+  vec4 w = vw_weather(p);
+  float h = vw_heightFraction(p);
+  float cov = clamp(vw_cover(w.r, h) + uBreath.z + uBreath.w, 0.0, 1.0);
+  float grad = vw_heightGradient(h, w.g);
+  if (grad > 1.0 - cov - soft * 0.5) return true;
+  // Pushed-up vapour is the one kind of cloud the weather map cannot predict.
+  return vw_toBillow(p) <= 0.0 && vw_hole(p).y > 0.54;
+}
+
+// Density at a point in cloud space, in [0, uDensityScale].
+//
+// detailLod is 0 (skip the fine texture entirely) to 1 (full erosion). The
+// shadow march and the empty-space search both pass 0, which is safe in one
+// direction only: erosion can only remove density, so a zero-detail test never
+// reports empty where the full evaluation would report cloud.
+//
+// soft widens the remap windows, which lowers the contrast of the field. It is a
+// rendering approximation and nothing else: a step three hundred metres long
+// through a two hundred metre deck either hits or misses, and jittering which
+// one it does turns the deck into a field of dots. Lowering contrast with range
+// makes a single sample representative of the volume it stands for, which is
+// what a properly prefiltered field would give and is roughly a hundred times
+// cheaper. Gameplay queries always pass 0, so the CPU field is the sharp one.
 // What is left of the cloud there. The hole is a threshold on a smooth field
 // displaced by the cloud's own noise, not a multiplier: a multiplier gives a
 // smooth grey tube, and this gives a wall with billows and torn edges, because
 // where the wall *is* is decided by the same noise the cloud is made of.
 float vw_carveKeep(vec2 hole, float n) {
   float c = hole.x + (n - 0.5) * 0.62 * smoothstep(0.0, 0.30, hole.x);
-  return (1.0 - smoothstep(0.40, 0.56, c)) * (1.0 + hole.y * 1.1);
+  return (1.0 - smoothstep(0.40, 0.56, c)) * (1.0 + min(hole.y, 0.5) * 2.2);
 }
+
+// How close the sample is to the eye, 1 to 0. Set by the march before it asks.
+float vw_near = 0.0;
 
 float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   h = vw_heightFraction(p);
@@ -181,8 +210,12 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   float breath = sin(VW_TAU * (s.a * 1.7 + uBreath.x)) * uBreath.z
                + sin(VW_TAU * (s.b * 2.3 - uBreath.y)) * uBreath.w;
 
-  float coverage = clamp(w.r * uCoverage.x + uCoverage.y + breath, 0.0, 1.0);
-  if (coverage <= 0.001) return 0.0;
+  float coverage = clamp(vw_cover(w.r, h) + breath, 0.0, 1.0);
+  vec2 hole = vec2(0.0);
+  float billow = 0.0;
+  bool pushed = vw_toBillow(p) <= 0.0;
+  if (pushed) { hole = vw_hole(p); billow = clamp(hole.y * 2.0 - 1.0, 0.0, 1.0); }
+  if (coverage <= 0.001 && billow <= 0.0) return 0.0;
 
   float wfbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
   // Fold the erosion stack down to its coarsest octave as the sample gets
@@ -193,11 +226,17 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   float base = vw_remap(s.r, wfbm * 0.52 - 0.10 - soft, 1.0 + soft);
   float grad = vw_heightGradient(h, w.g);
 
-  float d = vw_remap(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35);
+  float d = coverage > 0.001 ? vw_remap(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0.0;
+  // New cloud, out of the same noise, wherever something has pushed enough of it
+  // up. At three times the frequency: the body octaves are features of a cloud a
+  // kilometre across, and this is two hundred metres of it, boiling.
+  if (billow > 0.0) {
+    vec4 b = texture(uShape, (p + uShapeAdvect) * (uPeriodInv.x * 3.0));
+    d = max(d, vw_remap(b.r * 0.40 + b.g * 0.35 + b.b * 0.25, 1.0 - 1.15 * billow, 1.0));
+  }
   if (d <= 0.0) return 0.0;
-  d *= coverage;
 
-  vec2 hole = vw_hole(p);
+  if (!pushed) hole = vw_hole(p);
   bool holed = hole.x > 0.0 || hole.y > 0.0;
   // Nothing displaces a hole deeper than this back into being cloud.
   if (hole.x > 0.88) return 0.0;
@@ -208,9 +247,12 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
     dfbm = mix(dfbm, dt.a, 0.30);
     if (holed) d = min(d * vw_carveKeep(hole, mix(wfbm, dfbm, min(detailLod, 1.0))), 1.0);
     // Inverting the erosion pattern with height gets two silhouettes from one
-    // texture: wisps and filaments trailing from the base, cauliflower at the
-    // top where the cloud is still building.
-    float e = mix(1.0 - dfbm, dfbm, clamp(h * 3.0, 0.0, 1.0));
+    // texture. The Worley channels are 1 at their feature points, so taking away
+    // 1 - dfbm leaves a round puff standing at each: cauliflower, for the tops.
+    // Taking away dfbm bites a hollow out at each and leaves the web between:
+    // rags, for the base. These two were the wrong way round for the life of the
+    // renderer, which is why every lit crown looked like carved foam.
+    float e = mix(dfbm, 1.0 - dfbm, clamp(h * 4.0, 0.0, 1.0));
     // Erode the edges, not the core. Erosion is a hard threshold on a 16 m
     // pattern; applied evenly it turns the body of a distant cloud into salt,
     // because the ray is stepping tens of metres and each sample lands on a
@@ -218,6 +260,15 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
     // thinning it produces the filaments it is there for and nothing else.
     float k = uErosion.x * detailLod * (1.0 - smoothstep(0.30, 0.85, d)) * (1.0 - soft * 1.5);
     d = vw_remap(d, e * max(k, 0.0), 1.0);
+    // One more octave where the camera is inside it: five times finer, down to
+    // three-metre curls. Zero everywhere but the march's near field, so no query
+    // and no shadow ever sees it.
+    float m = vw_near * uMicro;
+    if (m > 0.0 && d > 0.0 && d < 0.9) {
+      vec4 q = texture(uDetail, (p + uDetailAdvect) * (uPeriodInv.y * 5.0));
+      float mf = mix(q.r * 0.6 + q.g * 0.28 + q.b * 0.12, q.a, 0.4);
+      d = vw_remap(d, (1.0 - mf) * m * (1.0 - smoothstep(0.35, 0.9, d)), 1.0);
+    }
   } else if (holed) {
     d = min(d * vw_carveKeep(hole, wfbm), 1.0);
   }
@@ -306,6 +357,15 @@ float vw_hg(float c, float g) {
   return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5);
 }
 
+// How far the empty-space search may go at once. The weather varies over hundreds
+// of metres and can be strode through. Vapour something has pushed up and then
+// bored out is a wall forty metres thick with nothing either side of it, and a
+// stride longer than that hits it in some pixels and not in their neighbours.
+float vw_stride(vec3 p, float t) {
+  float s = clamp(t * uStepRange.y * 2.5, uStepRange.w, uCoarseMax);
+  return min(s, max(14.0 + t * 0.02, vw_toBillow(p)));
+}
+
 // Per-pixel dither value from the tiling blue-noise mask. See noise.js for why
 // this is a texture fetch rather than the usual one-line interleaved gradient
 // noise: without temporal accumulation, IGN's mid-frequency structure survives
@@ -335,7 +395,7 @@ float vw_lightMarch(vec3 p, float soft, float jit) {
   // Dither the start. With the cone narrowed the shadow keeps its edges, and a
   // fixed start puts those edges on a shell at a fixed distance from every
   // sample, which reads as contour lines across the lit face of a cloud.
-  float t = step * (0.45 + 0.55 * jit);
+  float t = step * (0.60 + 0.34 * jit);
   float h; vec4 w;
   for (int i = 0; i < LIGHT_STEPS; i++) {
     // The cone still widens with distance, so a shadow softens with range
@@ -752,7 +812,7 @@ void main() {
   // of noise across it, and the reconstruction filter cannot remove that.
   float jit2 = fract(jit * 1.61803399 + uJitter * 0.7548776662 + 0.5);
 
-  float t = t0 + clamp(t0 * uStepRange.y * 2.5, uStepRange.w, uCoarseMax) * jit;
+  float t = t0 + vw_stride(uCamPos + rd * t0, t0) * jit;
 
   // How far along the ray the mist integral has been carried. The empty-space
   // search rewinds t whenever it finds something, and without this the span it
@@ -814,14 +874,16 @@ void main() {
       // pixel, the cloud fills with dots. The upper bound is the other half of
       // it: the conservative test is smooth over a few hundred metres and no
       // further, so the stride cannot be allowed past that either.
-      float dc = clamp(t * uStepRange.y * 2.5, uStepRange.w, uCoarseMax);
+      float dc = vw_stride(p, t);
       if (vw_possible(p, soft)) { coarse = false; miss = 0; t = max(t0, t - dc * (1.0 - jit * 0.9)); }
       else t += dc;
       continue;
     }
 
     float lod = 1.0 - smoothstep(uDetailFade.x, uDetailFade.y, t);
+    vw_near = 1.0 - smoothstep(120.0, 620.0, t);
     float d = vw_density(p, lod, soft, h, w);
+    vw_near = 0.0;
 
     if (d <= 0.0) {
       // Do not go back to the search immediately: the inside of a cloud is full
@@ -873,7 +935,10 @@ void main() {
     // tunnel bored through it was invisible from inside itself. This is what
     // draws the wall of a hole: light is where the vapour is not.
     float oh; vec4 ow;
-    float near = vw_density(p + (vec3(0.0, 0.8, 0.0) - rd) * 26.0, 0.0, soft, oh, ow);
+    // With the fine texture while the sample is close enough to have been drawn
+    // with it: the shaded face of a mass is lit by nothing but this, so a tap at
+    // base detail leaves every shadow a flat wall of one blue.
+    float near = vw_density(p + (vec3(0.0, 0.9, 0.0) - rd) * mix(26.0, 15.0, lod), lod, soft, oh, ow);
     float over = vw_density(p + vec3(0.0, 85.0, 0.0), 0.0, soft, oh, ow);
     float open = exp(-(near * 1.7 + over * 1.1));
     amb *= uCavity.x + uCavity.y * open;
@@ -1038,7 +1103,7 @@ void main() {
     for (int i = -1; i <= 1; i++) {
       ivec2 hp = clamp(hc + ivec2(i, j), ivec2(0), hmax);
       vec2 off = vec2(hp) - hf;
-      float sw = exp(-dot(off, off) * 0.9);
+      float sw = exp(-dot(off, off) * 0.62);
       // The exact texel that half-res pixel read, reproduced from the march's
       // own expression rather than assumed to be a factor of two away.
       float d = vw_linearDist(ivec2(floor((vec2(hp) + 0.5) * uDepthStride)), cosA);

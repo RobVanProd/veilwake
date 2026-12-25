@@ -67,7 +67,7 @@ export const CLOUD = {
   LAYER_TOP: 2600,
   SHAPE_PERIOD: 4096,
   DETAIL_PERIOD: 256,
-  WEATHER_PERIOD: 65536,
+  WEATHER_PERIOD: 32768,
   ORIGIN_QUANTUM: 65536,
   STORM_GRID: 8192,
 };
@@ -108,11 +108,11 @@ const WIND = {
 export const CLOUD_QUALITY = {
   low:    { scale: 0.42, steps: 120, lightSteps: 3,  msOctaves: 2, maxDist: 15000, minStep: 26, growth: 0.055, maxStep: 240, coarseMin: 110, coarseMax: 260, tauCap: 0.45, softK: 0.0044, detailFade: [200, 800],
             shaftSteps: 4, shadowTaps: 2, shaftStride: [200, 0.080], shaftReach: [180, 3.20], shaftRange: [900, 2200] },
-  medium: { scale: 0.50, steps: 176, lightSteps: 5,  msOctaves: 3, maxDist: 19000, minStep: 19, growth: 0.040, maxStep: 175, coarseMin: 80,  coarseMax: 220, tauCap: 0.34, softK: 0.0036, detailFade: [350, 1300],
+  medium: { scale: 0.50, steps: 176, lightSteps: 5,  msOctaves: 4, maxDist: 19000, minStep: 19, growth: 0.040, maxStep: 175, coarseMin: 80,  coarseMax: 220, tauCap: 0.34, softK: 0.0036, detailFade: [350, 1300],
             shaftSteps: 6, shadowTaps: 3, shaftStride: [120, 0.060], shaftReach: [110, 2.10], shaftRange: [1200, 3000] },
-  high:   { scale: 0.50, steps: 256, lightSteps: 8,  msOctaves: 3, maxDist: 24000, minStep: 13, growth: 0.030, maxStep: 130, coarseMin: 55,  coarseMax: 175, tauCap: 0.24, softK: 0.0030, detailFade: [500, 2000],
+  high:   { scale: 0.50, steps: 256, lightSteps: 8,  msOctaves: 4, maxDist: 24000, minStep: 13, growth: 0.030, maxStep: 130, coarseMin: 55,  coarseMax: 175, tauCap: 0.24, softK: 0.0030, detailFade: [500, 2000],
             shaftSteps: 7, shadowTaps: 3, shaftStride: [68,  0.045], shaftReach: [78,  1.95], shaftRange: [1600, 4000] },
-  ultra:  { scale: 0.66, steps: 384, lightSteps: 10, msOctaves: 3, maxDist: 30000, minStep: 9,  growth: 0.022, maxStep: 95,  coarseMin: 36,  coarseMax: 130, tauCap: 0.20, softK: 0.0024, detailFade: [800, 3200],
+  ultra:  { scale: 0.66, steps: 384, lightSteps: 10, msOctaves: 4, maxDist: 30000, minStep: 9,  growth: 0.022, maxStep: 95,  coarseMin: 36,  coarseMax: 130, tauCap: 0.20, softK: 0.0024, detailFade: [800, 3200],
             shaftSteps: 9, shadowTaps: 4, shaftStride: [52, 0.035], shaftReach: [45,  1.72], shaftRange: [2000, 5000] },
 };
 
@@ -201,13 +201,21 @@ const TAU = 6.28318530718;
 // stop being.
 // ---------------------------------------------------------------------------
 
+/** Mirror of the lookup offset in vw_weather. */
+const WARP = { x: 0, z: 0 };
+function weatherWarp(px, py, pz) {
+  WARP.x = 230 * Math.sin(py * 0.0035 + pz * 0.00115048544) + 105 * Math.sin(py * 0.0083 + px * 0.00278033981 + 2.1);
+  WARP.z = 230 * Math.sin(py * 0.0031 + px * 0.00105461165 + 1.3) + 105 * Math.sin(py * 0.0077 + pz * 0.00297208738);
+  return WARP;
+}
+
 /** Scratch for _hole. */
 const HOLE = { x: 0, y: 0 };
 
 /** Mirror of vw_carveKeep. */
 function carveKeep(hole, n) {
   const c = hole.x + (n - 0.5) * 0.62 * smoothstep(0, 0.30, hole.x);
-  return (1 - smoothstep(0.40, 0.56, c)) * (1 + hole.y * 1.1);
+  return (1 - smoothstep(0.40, 0.56, c)) * (1 + Math.min(hole.y, 0.5) * 2.2);
 }
 
 const remapG = (v, lo, hi) => clamp01((v - lo) / Math.max(hi - lo, 1e-5));
@@ -223,7 +231,7 @@ function heightGradient(h, form) {
 // ---------------------------------------------------------------------------
 
 export class CloudSystem {
-  constructor({ renderer, seed = 'veilwake', quality = 'high', shapeSize = 64, detailSize = 32, weatherSize = 128 } = {}) {
+  constructor({ renderer, seed = 'veilwake', quality = 'high', shapeSize = 128, detailSize = 64, weatherSize = 384 } = {}) {
     const s = typeof seed === 'string' ? seedFrom(seed) : (seed | 0);
     this.seed = s;
 
@@ -322,8 +330,10 @@ export class CloudSystem {
     // is still live — the clear air between masses is what makes them
     // monumental, and at -1.10 a third of the sky is still open.
     this.coverageGain = 2.60;
-    this.coverageBias = -1.10;
-    this.erosion = 0.44;
+    this.coverageBias = -0.80;
+    this.erosion = 0.52;
+    /** Coverage lost from the base of the layer to its top. */
+    this.dome = 0.8;
     this.densityScale = 1.0;
 
     // Every value the density function needs, in one place, in plain numbers.
@@ -342,6 +352,7 @@ export class CloudSystem {
       covGain: this.coverageGain,
       covBias: this.coverageBias,
       erosion: this.erosion,
+      dome: this.dome,
       densityScale: this.densityScale,
     };
 
@@ -514,11 +525,15 @@ export class CloudSystem {
       uCoverage: { value: new THREE.Vector2() },
       uErosion: { value: new THREE.Vector2() },
       uDensityScale: { value: 1 },
+      uMicro: { value: 0.75 },
       uCarve: { value: this.carve.createTexture(THREE) },
       uCarveCentre: { value: new THREE.Vector3() },
       uCarveHalf: { value: new THREE.Vector3(CARVE.PX / 2 - 205, CARVE.PY / 2 - 205, CARVE.PZ / 2 - 205) },
       uCarvePeriodInv: { value: new THREE.Vector3(1 / CARVE.PX, 1 / CARVE.PY, 1 / CARVE.PZ) },
       uCarveOn: { value: 0 },
+      uBillowOn: { value: 0 },
+      uBillowCentre: { value: new THREE.Vector3() },
+      uBillowHalf: { value: new THREE.Vector3() },
     };
 
     this.marchUniforms = {
@@ -542,7 +557,7 @@ export class CloudSystem {
       uSunColor: { value: c3(P.sun) },
       uAmbTop: { value: c3(P.ambientTop) },
       uAmbBottom: { value: c3(P.ambientBottom) },
-      uCavity: { value: new THREE.Vector2(0.42, 2.9) },
+      uCavity: { value: new THREE.Vector2(0.34, 3.6) },
       uDeepTint: { value: c3(P.deepTint) },
       uHazeColor: { value: c3(P.haze) },
       uPhase: { value: new THREE.Vector2(0.68, -0.25) },
@@ -731,6 +746,7 @@ export class CloudSystem {
     f.covGain = this.coverageGain;
     f.covBias = this.coverageBias;
     f.erosion = this.erosion;
+    f.dome = this.dome;
     f.densityScale = this.densityScale;
 
     this._updateStorms(t);
@@ -874,11 +890,17 @@ export class CloudSystem {
     u.uWeatherAdvect.value.set(f.weatherAdvect[0], 0, f.weatherAdvect[2]);
     u.uBreath.value.set(f.breath[0], f.breath[1], f.breath[2], f.breath[3]);
     u.uCoverage.value.set(f.covGain, f.covBias);
-    u.uErosion.value.set(f.erosion, 0);
+    u.uErosion.value.set(f.erosion, f.dome);
     u.uDensityScale.value = f.densityScale;
     const c = this._carveCentre();
     u.uCarveCentre.value.set(c.x, c.y, c.z);
     u.uCarveOn.value = this.carve.live.length > 0 ? 1 : 0;
+    u.uBillowOn.value = this.carve.billowing ? 1 : 0;
+    if (this.carve.billowing) {
+      const b = u.uBillowCentre.value;
+      this.carve.billowBox(b, u.uBillowHalf.value);
+      b.x -= WIND.shape.x * this.time + this.origin.x; b.y -= WIND.shape.y * this.time + this.origin.y; b.z -= WIND.shape.z * this.time + this.origin.z;
+    }
   }
 
   _writeCameraUniforms(camera, renderer) {
@@ -936,7 +958,8 @@ export class CloudSystem {
     const S = this._scratchS, W = this._scratchW, D = this._scratchD;
 
     const h = clamp01((py - f.layerBase) * f.invThickness);
-    sample2D(this.weather, (px + f.weatherAdvect[0]) * f.invWeather, (pz + f.weatherAdvect[2]) * f.invWeather, W);
+    const q = weatherWarp(px, py, pz);
+    sample2D(this.weather, (px + q.x + f.weatherAdvect[0]) * f.invWeather, (pz + q.z + f.weatherAdvect[2]) * f.invWeather, W);
     sample3D(this.shape,
       (px + f.shapeAdvect[0]) * f.invShape,
       (py + f.shapeAdvect[1]) * f.invShape,
@@ -945,19 +968,25 @@ export class CloudSystem {
     const breath = Math.sin(TAU * (S[3] * 1.7 + f.breath[0])) * f.breath[2]
                  + Math.sin(TAU * (S[2] * 2.3 - f.breath[1])) * f.breath[3];
 
-    const coverage = clamp01(W[0] * f.covGain + f.covBias + breath);
-    if (coverage <= 0.001) return 0;
+    const coverage = clamp01(W[0] * f.covGain + f.covBias - f.dome * h + breath);
+    let hole = null, billow = 0;
+    if (this.carve.billowing) { hole = this._hole(px, py, pz); billow = clamp01(hole.y * 2 - 1); }
+    if (coverage <= 0.001 && billow <= 0) return 0;
 
     let wfbm = S[1] * 0.625 + S[2] * 0.25 + S[3] * 0.125;
     wfbm = lerp(wfbm, S[1], clamp01(soft * 1.8));
     const base = remapG(S[0], wfbm * 0.52 - 0.10 - soft, 1.0 + soft);
     const grad = heightGradient(h, W[1]);
 
-    let d = remapG(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35);
+    let d = coverage > 0.001 ? remapG(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0;
+    if (billow > 0) {
+      const inv = f.invShape * 3;
+      sample3D(this.shape, (px + f.shapeAdvect[0]) * inv, (py + f.shapeAdvect[1]) * inv, (pz + f.shapeAdvect[2]) * inv, D);
+      d = Math.max(d, remapG(D[0] * 0.40 + D[1] * 0.35 + D[2] * 0.25, 1.0 - 1.15 * billow, 1.0));
+    }
     if (d <= 0) return 0;
-    d *= coverage;
 
-    const hole = this._hole(px, py, pz);
+    if (!hole) hole = this._hole(px, py, pz);
     const holed = hole.x > 0 || hole.y > 0;
     if (hole.x > 0.88) return 0;
 
@@ -969,7 +998,7 @@ export class CloudSystem {
       let dfbm = D[0] * 0.625 + D[1] * 0.25 + D[2] * 0.125;
       dfbm = lerp(dfbm, D[3], 0.30);
       if (holed) d = Math.min(d * carveKeep(hole, lerp(wfbm, dfbm, Math.min(detailLod, 1))), 1);
-      const e = lerp(1 - dfbm, dfbm, clamp01(h * 3));
+      const e = lerp(dfbm, 1 - dfbm, clamp01(h * 4));
       const k = f.erosion * detailLod * (1 - smoothstep(0.30, 0.85, d)) * (1 - soft * 1.5);
       d = remapG(d, e * Math.max(k, 0), 1.0);
     } else if (holed) {
@@ -1029,6 +1058,9 @@ export class CloudSystem {
       this.carve.capsule({ ...a }, { ...b }, opts);
     }
   }
+
+  /** Push up new cloud around a world point. See CarveVolume.billow. */
+  billow(p, opts) { return this.carve.billow(this.toMass(p, this._massA), opts); }
 
   /** Bore whatever the creatures have carved since the last call. */
   syncCorridors() {

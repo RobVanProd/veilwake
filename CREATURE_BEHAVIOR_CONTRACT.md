@@ -683,6 +683,37 @@ term and by the delay — a Listener at 5 km is heard 15 s after it called, whic
 eventually learns to convert into distance without ever being told the number. The silence is the
 loudest thing it does.
 
+#### 10.1a The breach
+
+COMMITTED used to mean that it followed. It now means that it strikes. The attack is one sentence
+the player can learn — **when the music stops, stop** — and every phase of it is something the
+player can perceive and answer. Constants are in `BREACH`, `src/game/creatures/strike.js`.
+
+| Phase | What it does | What the player gets |
+|---|---|---|
+| dive | Leaves the corridor and goes under, up to 10 s, re-aiming at what it hears | A falling groan off the bearing it left by |
+| hush | Stops, 2.6–3.8 s | The score and most of the ship are taken away |
+| swell | Winds up for 1.7 s at a point 940 m off, usually within 35° of the bow | A rising tone; vapour boils up in front of it where there was none |
+| lunge | Goes through the predicted point at 320 m/s | A head of cloud coming at the glass; the animal bursts out of it in the last second, and leaves the tunnel behind |
+| rest | 9–14 s; 3.5–6 s if it could still hear the ship | It passes, and either loses the ship or comes round |
+
+Rules that hold for every strike, and are asserted in `tests/strike.test.js`:
+
+1. **It aims at what it heard.** The target is extrapolated from the last sound that reached it,
+   which left the ship up to several seconds earlier. It has no other information.
+2. **Nothing lands without warning.** It aims for 3.4 s from swell to contact. A closing target
+   shortens that: the least measured, in 2400 attacks, is 3.2 s, and the suite fails under 2.5.
+3. **Its own rush deafens it.** While lunging it hears nothing under 26 dB(V), and it can bend
+   toward what it does hear at 0.15 rad/s. The throttle decides how good its aim gets.
+4. **Losing something quiet costs it a rung** of attention. Losing something loud does not.
+5. **What it pushes is medium.** The front is cloud in the one field (2.2), so it hides the ship as
+   well as the animal, muffles what the animal can hear, and wets the glass if it reaches it.
+
+Measured over 240 attacks a row from a cruise start: holding course is hit 100 % of the time and
+boosting straight 86 %; cutting the engines in the hush 0.8 %, breaking toward it 12 %, turning
+away 27 %, and climbing 5 %. Turning hard on the swell or on the lunge was not hit in 240, and the
+second of those is a near miss every time. Turning away is worse than turning in.
+
 ---
 
 ### 10.2 The Lantern
@@ -747,6 +778,10 @@ tremolo while calm. Every change in the lights is accompanied by a short high el
 `noise({ filter: 'highpass', freq: 4200, decay: 0.08 })` — so the dimming has a sound even when it
 has no light. That crackle is the player's only cue during COMMITTED and it must be audible in a
 dense mix; duck the music bus for it.
+
+**The discharge.** Flying in among the lights is contact, whether or not the animal ever noticed.
+After 1.1 s inside 90 m of the ring the lights go out; 2.8 s later it discharges, to 460 m. It trips the
+reactor for five seconds: no engines, instruments or lamps. `DISCHARGE`, `strike.js`.
 
 ---
 
@@ -819,6 +854,12 @@ has width. **Chirp rate is a readout of trail strength**, not of proximity: a fa
 away means your trail is strong, and a slow-chirping pack nearby means it is nearly cold. The
 player is being told, continuously and honestly, how well the hunt is going, and the information is
 actionable. Nothing on the HUD needs to duplicate it.
+
+**The dart.** From the fresh end of the trail it winds up for 0.75 s, screeching, and rams along the
+line the trail gives it at 235 m/s. It stops reading the trail when it launches, so leaving the line
+during the windup throws it: 8 darts in 8 hit a ship that held its line, and none in 8 hit one that
+broke off.
+`DART`, `strike.js`.
 
 ---
 

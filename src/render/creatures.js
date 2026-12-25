@@ -32,6 +32,9 @@
 //
 // The one exception is deliberate. The Lantern advertises. It is *supposed* to be
 // beautiful at distance, because §10.2 is built on you approaching it.
+//
+// What the bodies are made of, how they are lit and how they bend is shared, in
+// `bodies/skin.js`, `bodies/spine.js` and `bodies/forms.js`.
 
 import * as THREE from 'three';
 import { clamp01 } from '../core/math.js';
@@ -134,6 +137,12 @@ export class CreatureView {
   }
 }
 
+/** Something with every field a view might read and nothing going on. */
+const stub = (archetype) => ({
+  archetype, id: 0, position: { x: 0, y: -1e6, z: 0 }, heading: 0, pitch: 0, speed: 0, attention: 0, state: 'UNAWARE',
+  lures: [{ angle: 0, yOff: 0, level: 0 }, { angle: 3, yOff: 0, level: 0 }], ringRadius: 200, pulse: 1, lureOutput: 0, radiusM: 1500, density01: 0,
+});
+
 /**
  * Manages one view per creature.
  *
@@ -155,6 +164,32 @@ export class CreatureRenderer {
     this._camPos = new THREE.Vector3();
     /** Archetypes seen with no factory registered, so the gap is reportable. */
     this.unrendered = new Set();
+    this._rehearsal = null;
+  }
+
+  /**
+   * Build one of everything, once, on the first frame.
+   *
+   * A body is a few hundred milliseconds of geometry and a shader the driver has
+   * never seen, and left alone that bill arrives on the frame something comes
+   * out of the cloud. So each archetype is drawn once at the start, a thousand
+   * kilometres down where it is clipped to nothing, and then taken out of the
+   * scene and kept: three.js forgets a program when the last material using it
+   * goes, and so would the next Listener.
+   */
+  _rehearse(ctx) {
+    this._rehearsal = [];
+    for (const [archetype, make] of this.factories) {
+      const v = make(stub(archetype), { clouds: this.clouds, rehearsal: true }), r = { v, left: 0 };
+      v.build(ctx); v.step(0, 1, ctx); v.object3D.position.y = -1e6;
+      v.object3D.traverse((o) => {
+        if (!o.isMesh) return;
+        r.left++; o.frustumCulled = false;
+        const before = o.onBeforeRender; let drawn = false;
+        o.onBeforeRender = (...a) => { before.apply(o, a); if (!drawn) { drawn = true; r.left--; } };
+      });
+      this.scene.add(v.object3D); this._rehearsal.push(r);
+    }
   }
 
   register(archetype, factory) { this.factories.set(archetype, factory); return this; }
@@ -168,6 +203,8 @@ export class CreatureRenderer {
   sync(manager, dt, camera, ctx = {}) {
     if (!manager || !camera) return this;
     camera.getWorldPosition(this._camPos);
+    if (!this._rehearsal) this._rehearse({ ...ctx, clouds: this.clouds });
+    else for (const r of this._rehearsal) if (r.left === 0 && r.v.object3D.parent) this.scene.remove(r.v.object3D);
     const live = manager.creatures || [];
 
     for (const c of live) {
