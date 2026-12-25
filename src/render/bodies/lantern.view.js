@@ -21,8 +21,8 @@
 // its own current, bright enough to show the bones, and what it has eaten.
 //
 // Read, never written: `position`, `heading`, `attention`, `lures[]` (angle,
-// yOff, level), `ringRadius`, `pulse`, `lureOutput`, `_pulsePhase`; and `flash`,
-// which is optional and means 0 when absent.
+// yOff, level), `ringRadius`, `pulse`; and `flash`, which is optional and means 0
+// when absent.
 
 import * as THREE from 'three';
 import { CreatureView } from '../creatures.js';

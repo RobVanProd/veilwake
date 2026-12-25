@@ -31,7 +31,7 @@ import { BodyLighting, LocalLight, skinMaterial, trackPixels, PIXEL_GLSL } from 
 import { hash2 } from './detail.js';
 
 /** Most there are ever drawn, and how they are shared out. */
-const COUNT = 40000, FLOCKS = 5, PULSES = 4;
+const COUNT = 52000, FLOCKS = 5, PULSES = 4;
 /** One in this many keeps company with the camera instead of a flock. */
 const NEAR_EVERY = 10;
 /** Points to an outline, and outlines. */
@@ -166,7 +166,7 @@ const VERTEX = /* glsl */`
   // A blade seen edge on is nothing. A knot of them has no edge.
   vec3 flat_ = normalize(cross(fwd, cameraPosition - a) + 1e-4); float lie = smoothstep(60.0, 260.0, far); sr = normalize(mix(sr * sign(dot(sr, flat_) + 1e-4), flat_, lie)); up = cross(fwd, sr);
   // True to size within reach of a lamp. Past that, one of these is a knot of them.
-  float true_ = 0.42 * mix(0.75, 1.35, k.z), knot = mix(true_, 3.0 * mix(0.6, 1.4, k.z), smoothstep(60.0, 600.0, far)), len = max(knot, 1.55 * px), cover = clamp(knot / len, 0.0, 1.0);
+  float true_ = 0.42 * mix(0.75, 1.35, k.z), knot = mix(true_, 3.0 * mix(0.6, 1.4, k.z), smoothstep(40.0, 380.0, far)), len = max(knot, 1.55 * px), cover = clamp(knot / len, 0.0, 1.0);
   if (passing) { len = true_; cover = clamp(len / (1.1 * px), 0.0, 1.0); len = max(len, 1.1 * px) * step(length(at), uRadius) * smoothstep(114.0, 92.0, far); }
   float tail = position.z < -0.3 ? 0.30 * sin(uTime * 17.0 + k.x * 50.0) : 0.0, fat = mix(1.0, 3.2, smoothstep(250.0, 1500.0, far));
   vec3 p = sr * (position.x * fat + tail * 0.3) + up * position.y + fwd * position.z;
@@ -276,7 +276,7 @@ export class ChoirView extends CreatureView {
 
     // Fewer as it thins, and fewer as it gets small enough that they would pile up.
     const angle = clamp01(1.9 * R / Math.max(d, 1));
-    this.geometry.instanceCount = Math.round(COUNT * lerp(0.42, 1, this.thick) * lerp(0.25, 1, angle));
+    this.geometry.instanceCount = Math.round(COUNT * lerp(0.42, 1, this.thick) * lerp(0.12, 1, angle));
     this.lighting.sync(ctx.clouds);
     // Lit as it is near the eye, if the eye is inside it, else as it is at its edge.
     const L = this._lit, k = Math.min(1, 0.6 * R / Math.max(d, 1)); L.x = P.x - cam.x * k; L.y = P.y - cam.y * k; L.z = P.z - cam.z * k;

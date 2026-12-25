@@ -511,7 +511,7 @@ export class ListenerView extends CreatureView {
       surfacePars: SURFACE_PARS, surface: SURFACE, uniforms: u,
       defines: { ...this.spine.defines, LOBE_N }, side: THREE.DoubleSide,
     });
-    this.lods = { near: lod('near', 1), mid: lod('mid', 0.5), far: lod('far', 0.26) };
+    this.lods = { near: lod('near', 0.97), mid: lod('mid', 0.5), far: lod('far', 0.26) };
     this.mesh = new THREE.Mesh(this.lods.near, this.material);
     trackPixels(this.mesh, u.uViewH);
     this.object3D.add(this.mesh);
