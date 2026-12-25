@@ -33,7 +33,7 @@ import { buildBVH } from './bake/bvh.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i < 0 ? d : process.argv[i + 1]; };
 const FAST = process.argv.includes('--fast'), WORKERS = Math.max(1, Math.min(4, +arg('--workers', 2)));
-const S = FAST ? { hemi: 24, window: 12, emit: 3 } : { hemi: 144, window: 64, emit: 10 }, HN = FAST ? 20 : 88, BOUNCES = 5;
+const S = FAST ? { hemi: 16, window: 8, emit: 2 } : { hemi: 144, window: 64, emit: 10 }, HN = FAST ? 14 : 88, BOUNCES = 5;
 const OUT = fileURLToPath(new URL('../assets/cockpit/transfer.bin', import.meta.url));
 const t0 = Date.now(), log = (...a) => console.log(((Date.now() - t0) / 1000).toFixed(1).padStart(6) + 's', ...a);
 const shared = (T, n) => new T(new SharedArrayBuffer(n * T.BYTES_PER_ELEMENT));
@@ -60,7 +60,7 @@ const tex = shared(Int32Array, n), P = shared(Float32Array, n * 3), N = shared(F
     if (p.layer === 'glass') return;
     for (let j = 0; j < p.ch; j++) for (let i = 0; i < p.cw; i++) {
       // A hair inside the edge, so a texel on a seam is on one side of it.
-      const e = 0.04, u = Math.min(p.cw - 1 - e, Math.max(e, i)) / (p.cw - 1), v = Math.min(p.ch - 1 - e, Math.max(e, j)) / (p.ch - 1);
+      const e = Math.min(p.cw, p.ch) < 4 ? 0.3 : 0.12, u = Math.min(p.cw - 1 - e, Math.max(e, i)) / (p.cw - 1), v = Math.min(p.ch - 1 - e, Math.max(e, j)) / (p.ch - 1);
       const a = find(p.pu, u), b = find(p.pv, v), fu = Math.min(1, (u - p.pu[a]) / Math.max(1e-9, p.pu[a + 1] - p.pu[a])), fv = Math.min(1, (v - p.pv[b]) / Math.max(1e-9, p.pv[b + 1] - p.pv[b]));
       const q = [b * p.nu + a, b * p.nu + a + 1, (b + 1) * p.nu + a, (b + 1) * p.nu + a + 1], w = [(1 - fu) * (1 - fv), fu * (1 - fv), (1 - fu) * fv, fu * fv];
       let nl = 0; for (let c = 0; c < 3; c++) { let x = 0, y = 0; for (let s = 0; s < 4; s++) { x += p.P[q[s] * 3 + c] * w[s]; y += p.N[q[s] * 3 + c] * w[s]; } P[k * 3 + c] = x; N[k * 3 + c] = y; nl += y * y; }

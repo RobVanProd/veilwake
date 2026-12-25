@@ -78,11 +78,11 @@ export function openingUniforms() {
  * read as one straight horizon from the seat although it wraps around.
  */
 export const DASH = {
-  slope: -0.448,            // y / d of the top of the coaming
+  slope: -0.420,            // y / d of the top of the coaming
   dC: 0.800, xC: 0.170,     // centre bay
   dW: 0.625, xW: 0.800,     // wing tips
   tilt: 0.36,               // lean back, radians
-  drop: 0.034,              // panel top below the coaming top
+  drop: 0.030,              // panel top below the coaming top
 };
 export const dashD = (x) => {
   const a = Math.abs(x);
@@ -101,7 +101,7 @@ export const wingSpan = Math.hypot(DASH.xW - DASH.xC, DASH.dW - DASH.dC);
 
 /** The rear monitor: sized and leaned so the tube faces the eye square on. */
 export const CRT = (() => {
-  const o = E(0, -0.392, 0.706), n = norm(sub(EYE, o));
+  const o = E(0, -0.374, 0.706), n = norm(sub(EYE, o));
   // Two degrees off square, so the glass mirrors the dark behind the pilot's
   // shoulder and never the windscreen.
   const f = frame(o, [n[0], n[1] - 0.035, n[2]]);

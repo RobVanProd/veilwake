@@ -67,9 +67,9 @@ export const COCKPIT_DEFAULTS = {
   sunGain: 0.62,
   /** Interior exposure relative to the world. A lens set for the sky would
    *  render the cabin black; an eye would not. This is the difference. */
-  skyGain: 2.6,
+  skyGain: 3.2,
   /** Radiance of each emitter group at full power: port, star, monitor, alarm, map, floods. */
-  port: [0.10, 0.17, 0.09], star: [0.42, 0.20, 0.055], monitor: 1.15, alarm: [330, 12, 4], map: [92, 52, 22], flood: [2.5, 1.30, 0.50],
+  port: [0.10, 0.17, 0.09], star: [0.42, 0.20, 0.055], monitor: 1.15, alarm: [620, 22, 7], map: [120, 68, 29], flood: [64, 34, 13.5],
   /** Where the loudness lamp starts, on the worst single channel. */
   alertFrom: 0.55,
   /** How often the medium is sampled, in fixed steps. */
@@ -266,7 +266,7 @@ export class Cockpit {
     const t = this._t, fl = clamp01(st.flicker), stutter = 1 - fl * (((Math.sin(t * 91.7) * 43758.5453) % 1 + 1) % 1 > 0.5 ? 0.75 : 0.1);
     const sag = this._power * this._power * (0.985 + 0.015 * Math.sin(t * 7.1)) * stutter;
     // One lamp turning behind red glass: a swell, not a square wave.
-    const turn = 0.5 + 0.5 * Math.sin(t * 5.4), pulse = this._alarm * (0.20 + 0.80 * turn * turn * turn);
+    const turn = 0.5 + 0.5 * Math.sin(t * 5.4), pulse = this._alarm * (0.32 + 0.68 * turn * turn * turn);
     u.uPower.value = this._power * (0.985 + 0.015 * Math.sin(t * 7.1)); u.uFlicker.value = fl; u.uHull.value = hull; u.uAlarm.value = pulse;
 
     // --- gauges

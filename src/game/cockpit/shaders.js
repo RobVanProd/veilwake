@@ -202,13 +202,14 @@ void main() {
   if (kind == 0) {                        // painted steel
     vec4 h = det(uv * sc, 0.0), c = det(uv * sc, 5.0), s = det(uv * sc * 1.15, 1.0);
     bump = (h.xy * 2.0 - 1.0) * 0.22 + (s.xy * 2.0 - 1.0) * 0.5;
-    float wear = vWear * 0.62 + c.b * 0.62 + (blot.a - 0.5) * 0.12;
-    float primer = smoothstep(0.735, 0.765, wear), bare = smoothstep(0.775, 0.805, wear);
+    vec4 big = det(uv * sc * 0.45 + 0.37, 5.0);                // flakes a few centimetres apart, nibbled by smaller ones
+    float wear = vWear * 0.50 + big.b * 0.50 + c.b * 0.20 + (blot.a - 0.5) * 0.10;
+    float primer = smoothstep(0.735, 0.765, wear), bare = smoothstep(0.770, 0.800, wear);
     float sk = smoothstep(0.46, 0.30, s.b);
     alb *= 0.86 + 0.28 * blot.a; alb = mix(alb, alb * 1.5 + 0.02, sk * 0.55);
     alb = mix(alb, vec3(0.21, 0.10, 0.055), primer); alb = mix(alb, vec3(0.44, 0.42, 0.39) * (0.65 + 0.35 * s.a), bare);
     metal = bare * 0.9; rough = mix(rough + (blot.a - 0.5) * 0.22, 0.38, bare); coat *= 1.0 - primer;
-    bump += (c.xy * 2.0 - 1.0) * (primer - bare) * 0.8;
+    bump = bump * (1.0 - 0.6 * bare) + (big.xy * 2.0 - 1.0) * (primer - bare) * 0.8;
   } else if (kind == 1) {                 // bare metal, brushed along u
     vec4 s = det(uv * vec2(sc * 0.6, sc * 2.0), 1.0);
     bump = (s.xy * 2.0 - 1.0) * 0.35; alb *= 0.74 + 0.36 * s.a; rough = clamp(rough + (s.a - 0.5) * 0.18 + (blot.a - 0.5) * 0.25, 0.12, 0.9);
@@ -222,7 +223,7 @@ void main() {
     alb *= 0.72 + 0.5 * blot.a; alb = mix(alb, alb * vec3(0.55, 0.47, 0.36), smoothstep(0.52, 0.80, w.a) * 0.8);
   } else if (kind == 4) {                 // wrinkle enamel
     vec4 w = det(uv * sc, 4.0), c = det(uv * 3.0, 5.0); bump = (w.xy * 2.0 - 1.0) * 0.62; cav = 0.62 + 0.38 * w.b;
-    float bare = smoothstep(0.80, 0.84, vWear * 0.66 + c.b * 0.60);
+    float bare = smoothstep(0.80, 0.84, vWear * 0.52 + det(uv * 1.4 + 0.21, 5.0).b * 0.48 + c.b * 0.20);
     alb *= 0.8 + 0.5 * blot.a; alb = mix(alb, vec3(0.40, 0.39, 0.37), bare); metal = bare * 0.9; rough = mix(rough - (w.b - 0.5) * 0.18, 0.36, bare); bump *= 1.0 - bare * 0.7;
   } else if (kind == 5) {                 // rubber, jacket
     vec4 h = det(uv * sc, 0.0); bump = (h.xy * 2.0 - 1.0) * 0.18; alb *= 0.8 + 0.5 * blot.a; rough += (blot.a - 0.5) * 0.2;
@@ -326,7 +327,7 @@ void main() {
       int i0 = clamp(int(k), 0, ${HISTORY - 1}); vec2 h = uTrace[i0]; vec2 h1 = uTrace[min(i0 + 1, ${HISTORY - 1})]; h = mix(h, h1, 0.35 * fract(ring));
       float d = abs(mod(th - h.x + PI, 2.0 * PI) - PI), wd = mix(0.50, 0.24, h.y);
       float lobe = exp(-d * d / (wd * wd)) * h.y; float grain = vnoise(vec2(th * 26.0, k * 11.0 + 3.0));
-      c = hiss * (0.34 + 0.5 * h.y) + lobe * (0.35 + 1.15 * grain); c *= mix(1.0, 0.22, clamp((ring) / ${(HISTORY - 1).toFixed(1)}, 0.0, 1.0));
+      c = hiss * (0.34 + 0.5 * h.y) + lobe * (0.70 + 1.60 * grain); c *= mix(1.0, 0.22, clamp((ring) / ${(HISTORY - 1).toFixed(1)}, 0.0, 1.0));
       c *= 0.72 + 0.28 * smoothstep(0.0, 0.25, fract(ring));
       float sw = fract(uTime * 0.21) * 6.2832 - PI, ds = mod(sw - th, 6.2832); c += exp(-ds * 3.0) * 0.10 + exp(-ds * 40.0) * 0.22;
     }
@@ -447,12 +448,12 @@ void main() {
     // Panes. The outside is already drawn, wet and scratched, by the pipeline;
     // what is added here is the inside of the ship hanging faintly in front of it.
     float film = texture(uDetail, vec3(vP.xy * 1.3 + vP.z, 0.0)).a; vec3 e;
-    for (int i = 3; i < 5; i++) {
-      vec3 q = uEmitP[i] - vP; float t = dot(q, R); if (t < 0.0) continue; float d = length(q - R * t), r = i == 3 ? 0.034 : 0.020;
-      e = uEmit[i]; c += e * F * (smoothstep(r, r * 0.55, d) * (i == 3 ? 0.9 : 0.35) + 0.030 * exp(-d * d / (r * r * 14.0)) * (0.4 + film));
+    { // the red lamp's own ghost, small and soft
+      vec3 q = uEmitP[3] - vP; float t = dot(q, R), d = length(q - R * t), r = 0.030;
+      if (t > 0.0) c += uEmit[3] * 0.010 * F * (smoothstep(r, r * 0.3, d) + 0.10 * exp(-d * d / (r * r * 9.0)));
     }
     // A red room is a red window.
-    c += (uEmit[3] * 0.00085 + uEmit[4] * 0.00004 + uEmit[5] * 0.00005) * (0.55 + 0.9 * film) * (0.6 + 4.0 * F);
+    c += uEmit[3] * 0.00016 * (0.80 + 0.4 * film) * (0.6 + 4.0 * F);
   }
   fragColor = vec4(c, a);
 }

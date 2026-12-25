@@ -41,7 +41,7 @@ export const ATLAS_W = 1024;
 /** Where the moving parts turn. Read by cockpit.js. */
 export const PIVOT = {
   yoke: { o: E(0, -0.372, 0.480), axis: norm([0, -0.52, -0.86]), throw: 0.035 },
-  lever: { o: E(-0.545, -0.372, 0.535), axis: [1, 0, 0], throw: 0.62 },
+  lever: { o: E(-0.587, -0.388, 0.540), axis: [1, 0, 0], throw: 0.62 },
   panel: { o: E(0, 0.632, 0.905), axis: [1, 0, 0] },
 };
 
@@ -98,7 +98,7 @@ export function buildModel() {
   /** A round instrument: square flange, four screws, turned bezel, face, glass. */
   const gauge = (f, r, inst, o = {}) => {
     const R = r + (o.rim || 0.0075), H = o.h || 0.014;
-    K.box(f, R + 0.001, R + 0.001, 0.0032, 0.0012, m(o.flange || 'housing', { texel: 0.004, seg: 2 }));
+    K.box(f, R + 0.001, R + 0.001, 0.0032, 0.0012, m(o.flange || 'crinkle', { texel: 0.004, seg: 2 }));
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) screw(shift(f, a * R * 0.86, b * R * 0.86, 0.0032), 0.0030);
     K.lathe(shift(f, 0, 0, 0.003), [[R, 0], [R, H - 0.003, 0.0026], [r + 0.0012, H - 0.003, 0.0012], [r - 0.0006, H - 0.0062, 0.0008], [r - 0.0006, 0.0008]], 40, m(o.bezel || 'crinkle', { texel: 0.0045, fseg: 3, guard: 0.0015 }));
     disc(f, r, 0.0042, { inst, emit: o.emit ?? -1, emitW: o.emitW ?? 1 }, 36);
@@ -194,15 +194,15 @@ export function buildModel() {
     lever(PART.BOOST, 0, 0.104, (f) => K.lathe(f, [[0.006, 0], [0.0105, 0.004, 0.004], [0.0122, 0.013, 0.007], [0.008, 0.023, 0.006], [0, 0.0235]], 20, m('red', { texel: 0.004, fseg: 3 })));
     lever(PART.VENT, 0.0205, 0.094, (f) => K.box(shift(f, 0, 0, 0), 0.0055, 0.011, 0.016, 0.0035, m('cream', { texel: 0.004 })));
     // The pedestal it sits in.
-    const pf = frame(E(-0.655, -0.500, 0.505), [0, 1, 0], [0, 0, -1]);
-    K.box(pf, 0.200, 0.235, 0.152, 0.010, m('sage', { texel: 0.007, seg: 4 }));
-    const top = shift(pf, 0, 0, 0.152);
-    K.box(shift(top, 0.110, 0.030, 0), 0.062, 0.095, 0.006, 0.002, m('crinkle', { texel: 0.006 }));
-    for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) screw(shift(top, 0.110 + a * 0.055, 0.030 + b * 0.088, 0.006), 0.0036);
+    const pf = frame(E(-0.730, -0.540, 0.440), [0, 1, 0], [0, 0, -1]);
+    K.box(pf, 0.205, 0.180, 0.160, 0.010, m('sage', { texel: 0.007, seg: 4 }));
+    const top = shift(pf, 0, 0, 0.160);
+    K.box(shift(top, 0.143, 0.060, 0), 0.057, 0.108, 0.006, 0.002, m('panel', { texel: 0.006 }));
+    for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) screw(shift(top, 0.143 + a * 0.050, 0.060 + b * 0.100, 0.006), 0.0036);
     // Outboard of the drum: fuses, a trim wheel let into the top, and a placard.
-    K.box(shift(top, -0.075, 0.045, 0), 0.070, 0.105, 0.005, 0.002, m('crinkle', { texel: 0.007 }));
+    K.box(shift(top, -0.075, 0.045, 0), 0.070, 0.105, 0.005, 0.002, m('panel', { texel: 0.007 }));
     for (let j = 0; j < 4; j++) for (let i = 0; i < 3; i++) { const g = shift(top, -0.115 + i * 0.030, 0.120 - j * 0.034, 0.005); K.lathe(g, [[0.0085, 0], [0.0085, 0.004, 0.001], [0.0058, 0.0045, 0.0008], [0.0052, 0.011, 0.0012], [0, 0.0112]], 14, m(j === 1 && i === 2 ? 'red' : 'bakelite', { cw: 7, ch: 4 })); K.plate(shift(g, 0, -0.0135, 0.0004), 0.0075, 0.0022, 0, m('cream', { cw: 2, ch: 2 })); }
-    const wh = alongX(shift(top, -0.020, 0.045, -0.018)); K.lathe(shift(wh, 0, 0, -0.008), [[0.030, 0, 0.002], [0.036, 0.003, 0.002], [0.036, 0.013, 0.002], [0.030, 0.016]], 40, m('bakelite', { knurl: 0.02, texel: 0.005 }));
+    const wh = alongX(shift(top, 0.040, 0.090, -0.018)); K.lathe(shift(wh, 0, 0, -0.008), [[0.030, 0, 0.002], [0.036, 0.003, 0.002], [0.036, 0.013, 0.002], [0.030, 0.016]], 40, m('bakelite', { knurl: 0.02, texel: 0.005 }));
     placard(shift(top, -0.075, -0.105, 0), 'p_silent', 0.015, INST.PLATE_YELLOW, { screws: true });
   }
 
@@ -251,21 +251,21 @@ export function buildModel() {
     const cuts = [[x0, 0.0755], [0.0785, 0.3920], [0.3950, L]];
     for (const [a, b] of cuts) {
       const c = (a + b) / 2, hw = (b - a) / 2;
-      K.box(shift(f, X(c), -DEEP / 2 + 0.012, -0.0045), hw, DEEP / 2, 0.0045, 0.0014, m('crinkle', { texel: 0.0055 }));
+      K.box(shift(f, X(c), -DEEP / 2 + 0.012, -0.0045), hw, DEEP / 2, 0.0045, 0.0014, m('panel', { texel: 0.0055 }));
       for (const u of [-1, 1]) for (const v of [-0.012, -0.142]) if (hw > 0.05 || u < 0) screw(shift(f, X(c + u * (hw - 0.0085)), v, 0), 0.0034);
     }
-    K.plate(shift(f, 0, -DEEP / 2, 0), L, DEEP / 2, -0.012, m('void', { texel: 0.04 }));
+    K.plate(shift(f, X(L / 2 - 0.01), -DEEP / 2, 0), L / 2 + 0.01, DEEP / 2, -0.012, m('void', { texel: 0.04 }));
   }
   {
     const p = wings[-1], q = wings[1];
-    gauge(shift(p, -0.158, -0.0600, 0), 0.0520, INST.BEARING, { rim: 0.0095, h: 0.019, bezel: 'housing', flange: 'crinkle', emit: EMIT.PORT });
-    gauge(shift(p, -0.292, -0.0560, 0), 0.0450, INST.ATTITUDE, { emit: EMIT.PORT, emitW: 0.12 });
-    gauge(shift(p, -0.408, -0.0560, 0), 0.0450, INST.AIR, { emit: EMIT.PORT, emitW: 0.12 });
-    gauge(shift(q, 0.344, -0.0560, 0), 0.0450, INST.ENERGY, { emit: EMIT.STAR, emitW: 0.12 });
-    gauge(shift(q, 0.440, -0.0275, 0), 0.0225, INST.TURB, { rim: 0.0050, h: 0.011, emit: EMIT.STAR, emitW: 0.12 });
-    gauge(shift(q, 0.440, -0.0870, 0), 0.0225, INST.DENSITY, { rim: 0.0050, h: 0.011, emit: EMIT.STAR, emitW: 0.12 });
+    gauge(shift(p, -0.150, -0.0600, 0), 0.0520, INST.BEARING, { rim: 0.0095, h: 0.019, bezel: 'housing', flange: 'crinkle', emit: EMIT.PORT });
+    gauge(shift(p, -0.267, -0.0560, 0), 0.0450, INST.ATTITUDE, { emit: EMIT.PORT, emitW: 0.12 });
+    gauge(shift(p, -0.374, -0.0560, 0), 0.0450, INST.AIR, { emit: EMIT.PORT, emitW: 0.12 });
+    gauge(shift(q, 0.329, -0.0560, 0), 0.0450, INST.ENERGY, { emit: EMIT.STAR, emitW: 0.12 });
+    gauge(shift(q, 0.418, -0.0275, 0), 0.0225, INST.TURB, { rim: 0.0050, h: 0.011, emit: EMIT.STAR, emitW: 0.12 });
+    gauge(shift(q, 0.418, -0.0870, 0), 0.0225, INST.DENSITY, { rim: 0.0050, h: 0.011, emit: EMIT.STAR, emitW: 0.12 });
     // Own-emission display: a small oblong tube in a cast surround.
-    const g = shift(q, 0.176, -0.0590, 0), hx = 0.080, hy = 0.0480, ring = rrect(hx, hy, 0.009, 5);
+    const g = shift(q, 0.168, -0.0590, 0), hx = 0.080, hy = 0.0480, ring = rrect(hx, hy, 0.009, 5);
     const face = (u, v, z) => { const a = u * 2 - 1, b = v * 2 - 1; return { p: at(g, a * hx, b * hy, z + 0.0050 * (1 - 0.5 * (a * a + b * b))), n: dirIn(g, a * 0.07, b * 0.05, 1) }; };
     K.grid(13, 9, (i, j) => ({ ...face(i / 12, j / 8, 0.0015), uv: [i / 12, j / 8] }), { layer: 'inst', inst: INST.SIGNATURE, mat: MAT.dial, uvs: true, texel: 0.012, emit: EMIT.STAR });
     K.grid(13, 9, (i, j) => ({ ...face(i / 12, j / 8, 0.0028), uv: [i / 6 - 1, j / 4 - 1] }), { layer: 'glass', block: false, uvs: true, texel: 0.05 });
@@ -276,14 +276,14 @@ export function buildModel() {
     jewel(shift(q, 0.030, -0.042, 0), 'loud', 0.0098, EMIT.STAR); placard(shift(q, 0.030, -0.0640, 0), 'p_loud', 0.0078, INST.PLATE_RED, { t: 0.0008 });
     jewel(shift(q, 0.030, -0.0950, 0), 'power', 0.0050);
     // Legends and the switch row.
-    placard(shift(p, -0.158, -0.1310, 0), 'p_hydro', 0.0082, INST.PLATE_BLACK, { t: 0.0008, screws: true });
-    placard(shift(p, -0.292, -0.1160, 0), 'p_att', 0.0074); placard(shift(p, -0.408, -0.1160, 0), 'p_air', 0.0074);
-    placard(shift(q, 0.176, -0.1275, 0), 'p_emit', 0.0082, INST.PLATE_BLACK, { t: 0.0008, screws: true });
-    placard(shift(q, 0.344, -0.1160, 0), 'p_store', 0.0074);
+    placard(shift(p, -0.150, -0.1310, 0), 'p_hydro', 0.0082, INST.PLATE_BLACK, { t: 0.0008, screws: true });
+    placard(shift(p, -0.267, -0.1160, 0), 'p_att', 0.0074); placard(shift(p, -0.374, -0.1160, 0), 'p_air', 0.0074);
+    placard(shift(q, 0.168, -0.1275, 0), 'p_emit', 0.0082, INST.PLATE_BLACK, { t: 0.0008, screws: true });
+    placard(shift(q, 0.329, -0.1160, 0), 'p_store', 0.0074);
     for (let i = 0; i < 7; i++) { const x = -0.075 - i * 0.058; if (i === 1) { knob(shift(p, x - 0.012, -0.166, 0, 0.6), 0.013, 0.017); continue; } toggle(shift(p, x, -0.163, 0), hash(i + 3) > 0.45 ? 1 : -1); }
     for (let i = 0; i < 8; i++) { const x = 0.070 + i * 0.053; const g2 = shift(q, x, -0.163, 0); if (i === 3) { knob(shift(g2, 0, 0, 0, -0.8), 0.013, 0.017); continue; } toggle(g2, hash(i + 11) > 0.4 ? 1 : -1); if (i === 5 || i === 6) guard(g2, i === 5 ? 0.22 : 1.5); }
     // A strip of tape with a note on it, stuck on crooked.
-    placard(shift(q, 0.262, -0.1290, 0, 0.05), 'p_quiet', 0.0098, INST.TAPE, { t: 0.0003, stretch: 0.8, mat: 'paper' });
+    placard(shift(q, 0.250, -0.1290, 0, 0.05), 'p_quiet', 0.0098, INST.TAPE, { t: 0.0003, stretch: 0.8, mat: 'paper' });
   }
 
   // The coaming: padded lip along the whole dash, deck behind it, stitching.
@@ -319,11 +319,12 @@ export function buildModel() {
     // Deck from the coaming forward to the foot of the windscreen: matt, dark, out of sight.
     K.grid(fr.length, 5, (i, j) => { const f = fr[i], a = at(f, -0.072, -0.0065), b = E(f.o[0] * 1.22, -0.70, FRONT.d0 + FRONT.rake * 0.70); return { p: mix(a, b, j / 4), n: [0, 1, 0.1], w: 0 }; }, m('void', { texel: 0.03 }));
     // Panel floods: three hooded lamps tucked under the lip on each wing.
-    for (const s of [-1, 1]) for (const a of [0.115, 0.300, 0.470]) {
-      const f = tip(shift(wings[s], s * a, 0.0145, 0.004), 'x', 0.9);
-      K.box(f, 0.026, 0.0075, 0.010, 0.003, m('housing', { texel: 0.005 }));
-      const lamp = shift(tip(shift(wings[s], s * a, 0.0070, 0.0125), 'x', 2.2), 0, 0, 0);
-      K.plate(lamp, 0.021, 0.0042, 0, { layer: 'inst', inst: INST.FLOOD, mat: MAT.lens, uvs: true, emit: EMIT.FLOOD, cw: 3, ch: 2 });
+    for (const s of [-1, 1]) for (const a of [0.115, 0.262, 0.400]) {
+      const f = shift(wings[s], s * a, -0.0035, 0);
+      K.box(f, 0.034, 0.0045, 0.0235, 0.0022, m('housing', { texel: 0.005 }));
+      // Lens on the underside, turned in toward the panel.
+      const lens = tip(shift(wings[s], s * a, -0.0092, 0.0145), 'x', 1.92);
+      K.plate(lens, 0.030, 0.0062, 0, { layer: 'inst', inst: INST.FLOOD, mat: MAT.lens, uvs: true, emit: EMIT.FLOOD, cw: 3, ch: 2 });
     }
     // Under the dash there is a dark shin panel and nothing worth seeing.
     K.quad(E(-1.1, FLOOR_Y, 1.0), E(1.1, FLOOR_Y, 1.0), E(1.05, -0.62, 0.86), E(-1.05, -0.62, 0.86), m('void', { texel: 0.05 }));
@@ -333,26 +334,26 @@ export function buildModel() {
   // Starboard console: switches, chart, map lamp
   // ==========================================================================
   {
-    const pf = frame(E(0.655, -0.500, 0.505), [0, 1, 0], [0, 0, -1]);
-    K.box(pf, 0.200, 0.235, 0.150, 0.010, m('sage', { texel: 0.007, seg: 4 }));
-    const top = shift(pf, 0, 0, 0.150);
+    const pf = frame(E(0.730, -0.540, 0.440), [0, 1, 0], [0, 0, -1]);
+    K.box(pf, 0.205, 0.180, 0.160, 0.010, m('sage', { texel: 0.007, seg: 4 }));
+    const top = shift(pf, 0, 0, 0.160);
     // Chart on a board, propped toward the eye and held by a bulldog clip.
-    const b = tip(shift(top, 0.030, 0.060, 0.012), 'x', 0.30);
-    K.box(shift(b, 0, 0, -0.010), 0.112, 0.094, 0.006, 0.003, m('alu', { texel: 0.007 }));
-    K.surface((u, v) => at(b, lerp(-0.103, 0.103, u), lerp(-0.086, 0.078, v), -0.0035 + 0.007 * Math.pow(u, 6) * (1 - v) + 0.0015 * Math.sin(u * 5) * (1 - v)), 13, 7, b.z, m('paper', { texel: 0.0055 }));
-    K.grid(13, 9, (i, j) => { const u = i / 12, v = j / 8; return { p: at(b, lerp(-0.100, 0.094, u), lerp(-0.088, 0.074, v), -0.0018 + 0.012 * Math.pow(u, 5) * Math.pow(1 - v, 2) + 0.0010 * Math.sin(u * 7 + v * 2)), n: dirIn(b, -0.12 * Math.pow(u, 4) * (1 - v), 0.10 * Math.pow(u, 5), 1), uv: placeUV('chart', u, v) }; }, { layer: 'inst', inst: INST.CHART, mat: MAT.paper, uvs: true, texel: 0.0045 });
+    const b = tip(shift(top, -0.022, 0.106, 0.034, 0.07), 'x', 0.44);
+    K.box(shift(b, 0, 0, -0.010), 0.100, 0.090, 0.006, 0.003, m('alu', { texel: 0.006 }));
+    K.surface((u, v) => at(b, lerp(-0.093, 0.093, u), lerp(-0.083, 0.076, v), -0.0035 + 0.007 * Math.pow(u, 6) * (1 - v) + 0.0015 * Math.sin(u * 5) * (1 - v)), 13, 7, b.z, m('paper', { texel: 0.0055 }));
+    K.grid(13, 9, (i, j) => { const u = i / 12, v = j / 8; return { p: at(b, lerp(-0.090, 0.087, u), lerp(-0.085, 0.072, v), -0.0018 + 0.012 * Math.pow(u, 5) * Math.pow(1 - v, 2) + 0.0010 * Math.sin(u * 7 + v * 2)), n: dirIn(b, -0.12 * Math.pow(u, 4) * (1 - v), 0.10 * Math.pow(u, 5), 1), uv: placeUV('chart', u, v) }; }, { layer: 'inst', inst: INST.CHART, mat: MAT.paper, uvs: true, texel: 0.0045 });
     K.box(shift(b, 0, 0.084, -0.004), 0.032, 0.007, 0.010, 0.003, m('steel', { texel: 0.005 }));
     K.tube(curve([at(b, -0.028, 0.088, 0.006), at(b, -0.020, 0.106, 0.004), at(b, 0, 0.112, 0.003), at(b, 0.020, 0.106, 0.004), at(b, 0.028, 0.088, 0.006)], 4), 0.0018, 6, m('steel', { up: b.z }));
     // A pencil on a string, because there is always one.
-    const pc = [at(b, 0.040, -0.030, 0.0035), at(b, 0.085, 0.040, 0.0035)]; K.tube([pc[0], mix(pc[0], pc[1], 0.5), pc[1]], 0.0034, 6, m('yellow', { texel: 0.006 }));
+    const pc = [at(b, 0.030, -0.042, 0.0050), at(b, 0.074, 0.030, 0.0050)]; K.tube([pc[0], mix(pc[0], pc[1], 0.5), pc[1]], 0.0034, 6, m('yellow', { texel: 0.006 }));
     // Guarded switches along the inboard edge.
-    K.box(shift(top, -0.128, 0.050, 0), 0.040, 0.125, 0.006, 0.002, m('crinkle', { texel: 0.006 }));
-    for (let i = 0; i < 4; i++) { const g = shift(top, -0.128, 0.142 - i * 0.052, 0.006); toggle(g, i === 1 ? -1 : 1); guard(g, i === 1 ? 1.35 : 0.24, i === 3 ? 'yellow' : 'red'); }
-    placard(shift(top, -0.128, -0.052, 0.006), 'p_jett', 0.012, INST.PLATE_RED);
+    K.box(shift(top, -0.163, 0.050, 0), 0.034, 0.122, 0.006, 0.002, m('panel', { texel: 0.006 }));
+    for (let i = 0; i < 4; i++) { const g = shift(top, -0.163, 0.136 - i * 0.052, 0.006); toggle(g, i === 1 ? -1 : 1); guard(g, i === 1 ? 1.35 : 0.24, i === 3 ? 'yellow' : 'red'); }
+    placard(shift(top, -0.163, -0.060, 0.006), 'p_jett', 0.012, INST.PLATE_RED);
     // Map lamp: a flexible stalk off the wall, a little spun shade, a warm bulb.
     const foot = E(wallX(-0.27, 0.80) - 0.004, -0.27, 0.80), n = STAR_FRAME.z, ff = frame(foot, n);
     K.lathe(ff, [[0.020, 0], [0.020, 0.005, 0.002], [0.0105, 0.010, 0.003], [0.0085, 0.022, 0.002], [0, 0.022]], 20, m('brass', { texel: 0.005 }));
-    const head = E(0.735, -0.182, 0.665), aim = norm(sub(at(b, 0, 0, 0), head));
+    const head = E(0.672, -0.190, 0.612), aim = norm(sub(at(b, 0, 0, 0), head));
     const stalk = curve([at(ff, 0, 0, 0.018), at(ff, 0, 0.018, 0.060), at(ff, 0.0, 0.085, 0.090), mad(mad(head, aim, -0.052), [0, 1, 0], 0.012), mad(head, aim, -0.030)], 9);
     K.tube(stalk, (u) => 0.0052 + 0.0006 * Math.sin(u * 190), 10, m('steel', { texel: 0.006 }));
     const hf = frame(head, aim);
@@ -433,7 +434,9 @@ export function buildModel() {
   const side = (s, d, y) => E(s * wallX(y, d), y, d);
   /** A flat sheet of the hull: whichever way round it was typed, it faces the pilot. */
   const wall = (a, b, c, d, o) => { const n = cross(sub(b, a), sub(d, a)), q = sub(EYE, a); if (dot(n, q) >= 0) K.quad(a, b, c, d, o); else K.quad(d, c, b, a, o); };
-  skin(OPENINGS[0], [E(-1.36, -0.80, FRONT.d0 + 0.16), E(1.36, -0.80, FRONT.d0 + 0.16), E(1.06, 0.76, FRONT.d0 - 0.152), E(-1.06, 0.76, FRONT.d0 - 0.152)], 'sage', 0.046, 0.012);
+  // The forward bulkhead stops at the side walls; anything wider is a fin outside the side glass.
+  const fb = (s, y) => { const d = FRONT.d0 - FRONT.rake * y; return E(s * (wallX(y, d) + 0.012), y, d); };
+  skin(OPENINGS[0], [fb(-1, -0.80), fb(1, -0.80), fb(1, 0.76), fb(-1, 0.76)], 'sage', 0.046, 0.012);
   for (const s of [-1, 1]) {
     skin(OPENINGS[s < 0 ? 1 : 2], [side(s, 1.40, -0.60), side(s, 1.24, 0.74), side(s, TAIL_D - 0.03, 0.74), side(s, TAIL_D - 0.03, -0.60)], 'sage', 0.036, 0.020, 6);
     wall(side(s, 1.42, -0.60), side(s, 1.42, FLOOR_Y - 0.02), side(s, TAIL_D - 0.03, FLOOR_Y - 0.02), side(s, TAIL_D - 0.03, -0.60), m('sage', { texel: 0.05 }));
