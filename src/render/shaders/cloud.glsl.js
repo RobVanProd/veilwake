@@ -170,7 +170,7 @@ bool vw_possible(vec3 p, float soft) {
   float grad = vw_heightGradient(h, w.g);
   if (grad > 1.0 - cov - soft * 0.5) return true;
   // Pushed-up vapour is the one kind of cloud the weather map cannot predict.
-  return vw_toBillow(p) <= 0.0 && vw_hole(p).y > 0.54;
+  return vw_toBillow(p) <= 0.0 && vw_hole(p).y > 0.51;
 }
 
 // Density at a point in cloud space, in [0, uDensityScale].
@@ -243,11 +243,13 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
 
   float d = coverage > 0.001 ? vw_remap(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0.0;
   // New cloud, out of the same noise, wherever something has pushed enough of it
-  // up. At three times the frequency: the body octaves are features of a cloud a
-  // kilometre across, and this is two hundred metres of it, boiling.
+  // up. What was pushed only says how far in this is; where the surface is, is up
+  // to the noise, and it may move it by most of the radius. Anything gentler and
+  // the front is a smooth white ball in a sky full of cloud.
   if (billow > 0.0) {
-    vec4 b = texture(uShape, (p + uShapeAdvect) * (uPeriodInv.x * 3.0));
-    d = max(d, vw_remap(b.r * 0.40 + b.g * 0.35 + b.b * 0.25, 1.0 - 1.15 * billow, 1.0));
+    vec4 b = vw_octaves(texture(uDetail, (p.yzx + uShapeAdvect.yzx) * (uLobe.y * 2.0)), vec3(128.0, 64.0, 32.0));
+    float held = clamp((0.70 - (b.r * 0.50 + b.g * 0.32 + b.b * 0.18)) * 2.6, 0.0, 1.0);
+    d = max(d, clamp((billow - held * 0.92) * 1.5, 0.0, 0.58));
   }
   if (d <= 0.0) return 0.0;
 

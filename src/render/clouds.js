@@ -47,7 +47,7 @@ import { CarveVolume, CARVE } from './carve.js';
 import { LightRegistry, MAX_MARCH_LIGHTS, lightningCell } from './lights.js';
 import { FramePipeline } from './pipeline.js';
 import { Luminaries, MEDIUM_ALBEDO } from './sky.js';
-import { clamp01, lerp, smoothstep } from '../core/math.js';
+import { clamp, clamp01, lerp, smoothstep } from '../core/math.js';
 import { seedFrom } from '../core/rng.js';
 
 // ---------------------------------------------------------------------------
@@ -996,9 +996,10 @@ export class CloudSystem {
 
     let d = coverage > 0.001 ? remapG(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0;
     if (billow > 0) {
-      const inv = f.invShape * 3;
-      sample3D(this.shape, (px + f.shapeAdvect[0]) * inv, (py + f.shapeAdvect[1]) * inv, (pz + f.shapeAdvect[2]) * inv, D);
-      d = Math.max(d, remapG(D[0] * 0.40 + D[1] * 0.35 + D[2] * 0.25, 1.0 - 1.15 * billow, 1.0));
+      const inv = this.fieldUniforms.uLobe.value.y * 2, a = f.shapeAdvect;
+      sample3D(this.detail, (py + a[1]) * inv, (pz + a[2]) * inv, (px + a[0]) * inv, D);
+      const held = clamp01((0.70 - (D[0] * 0.50 + D[1] * 0.32 + D[2] * 0.18)) * 2.6);
+      d = Math.max(d, clamp((billow - held * 0.92) * 1.5, 0, 0.58));
     }
     if (d <= 0) return 0;
 
