@@ -72,13 +72,19 @@ export const COCKPIT_DEFAULTS = {
   /** What comes in by the roof and side lights when there is nothing out there
    *  to speak of: radiance, and the way it leans (up, aft). She is never flown
    *  in the pitch dark, and a cabin that is a black cut-out is not frightening. */
-  fill: [0.150, 0.185, 0.260], fillUp: 0.10, fillAft: 0.75,
+  fill: [0.235, 0.325, 0.500], fillUp: 0.10, fillAft: 0.75,
+  /** The eye opens in the dark (pipeline.adapt). This much of that is taken back
+   *  out of the cabin's own light, 1 being all of it, so a lamp's pool is the same
+   *  size in the picture under every sky; eyeRef is the opening it was tuned at. */
+  steady: 1, eyeRef: 0.70,
   /** Radiance at full power: the glow of a page of text, the rear picture, one
    *  hood strip, the small lamps, the alarm. The warm ones are the second key
    *  light of the whole picture and do not change with the weather. */
-  text: [0.030, 0.105, 0.084], picture: 0.9, hood: [84, 40, 11], lamps: [150, 72, 19], alarm: [230, 8.0, 3.2],
+  text: [0.030, 0.105, 0.084], picture: 0.9, hood: [76, 36, 10], lamps: [100, 48, 12.6], alarm: [230, 8.0, 3.2],
   /** The level on the worst single channel past which the ship is easily heard. */
   alertFrom: 0.55,
+  /** Mean of the six channels at which the listening set says AUDIBLE, LOUD, EXPOSED. */
+  loudAt: [0.26, 0.36, 0.50],
   /** The rear picture: the contact must be this far round and this strong to
    *  take the right display over, and must fall below the second pair to give
    *  it back. Radians off the nose, 0..1. Then the least time in either state. */
@@ -150,7 +156,7 @@ export class Cockpit {
     this.detail = detailTexture();
     this.u = {
       ...env,
-      uTime: { value: 0 }, uPower: { value: 1 }, uFlicker: { value: 0 }, uEye: { value: new THREE.Vector3(...EYE) }, uSkyGain: { value: this.cfg.skyGain }, uSpecGain: { value: this.cfg.specGain }, uFill: { value: V3(4) },
+      uTime: { value: 0 }, uPower: { value: 1 }, uFlicker: { value: 0 }, uEye: { value: new THREE.Vector3(...EYE) }, uSkyGain: { value: this.cfg.skyGain }, uSpecGain: { value: this.cfg.specGain }, uFill: { value: V3(4) }, uAdapt: { value: 0.28 }, uSteady: { value: this.cfg.steady }, uEyeRef: { value: this.cfg.eyeRef },
       uOpO: { value: op.map((o) => vec(o.o)) }, uOpX: { value: op.map((o) => vec(o.x)) }, uOpY: { value: op.map((o) => vec(o.y)) }, uOpZ: { value: op.map((o) => vec(o.z)) },
       uOpE: { value: op.flatMap((o) => o.e.map(vec)) },
       uLDir: { value: V3(NLUM) }, uLCol: { value: V3(NLUM) }, uLumSH: { value: V3(4) },
@@ -283,7 +289,7 @@ export class Cockpit {
     this.density = approach(this.density, this._densTarget, 1.8, dt);
 
     // --- luminaries, and their share of the bounce
-    let lit = 0; const sh = u.uLumSH.value; for (let k = 0; k < 4; k++) sh[k].copy(u.uFill.value[k]);
+    let lit = 0; const sh = u.uLumSH.value; for (let k = 0; k < 4; k++) sh[k].set(0, 0, 0);
     for (let i = 0; i < NLUM; i++) {
       this.lightVis[i] = approach(this.lightVis[i], this._visTarget[i], 2.5, dt);
       const L = L3 && L3[i], d = u.uLDir.value[i], k = u.uLCol.value[i];
@@ -376,8 +382,10 @@ export class Cockpit {
     if (hull < 0.35) { say = SAY.CRITICAL; bad = 2; }
     if (say > a.x || (say < a.x && t - this._sayAt > 1)) { a.x = say; b.y = bad; }
     if (say === a.x) this._sayAt = t;
-    let worst = 0; for (let i = 0; i < 6; i++) if (g[SIG_BASE + i] > worst) worst = g[SIG_BASE + i];
-    const f = this.cfg.alertFrom, loud = Math.max(worst, f * 0.98 * Math.min(1, g[GAUGE.ALERT] * 2)), l = loud < f * 0.72 ? 0 : loud < f ? 1 : loud < f + 0.30 ? 2 : 3;
+    // All six channels together, not the worst: her navigation lights alone are
+    // two thirds of LIGHT, and a set that said LOUD in level flight would say nothing.
+    const w = this.cfg.loudAt, x = g[GAUGE.EXPOSURE], was = a.y - SAY.QUIET; let l = 0;
+    for (let i = 0; i < 3; i++) if (x > w[i] - (was > i ? 0.015 : 0)) l = i + 1;
     a.y = SAY.QUIET + l; b.z = l < 2 ? 0 : l - 1;
   }
   _scan() { const s = this.systems ? this.systems.scanState : this.state.scan; return SCANS.includes(s) ? s : 'idle'; }
@@ -410,6 +418,7 @@ export class Cockpit {
     const u = this.u;
     this._v.setFromMatrixPosition(camera.matrixWorld).sub(this.group.position); this._q.copy(this.group.quaternion).invert(); u.uEye.value.copy(this._v).applyQuaternion(this._q);
     const s = this.scopeWanted && this.clouds && this.clouds.pipeline ? this.clouds.pipeline.scopeTexture : null; u.uScope.value = s; u.uScopeOn.value = s ? 1 : 0;
+    if (this.clouds && this.clouds.pipeline) u.uAdapt.value = this.clouds.pipeline.adapt;
     this._drawShadows(renderer);
   }
 

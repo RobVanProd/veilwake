@@ -26,6 +26,21 @@ export const NMAT = MATERIALS.length, NPART = Object.keys(PART).length, NLUM = 3
 export const NHOOD = 3, NSIDE = 4, NLAMP = NHOOD + 2 * NSIDE;
 /** Points along the hull-vibration trace. */
 export const NWAVE = 96;
+/**
+ * What the cabin is lit with until the bake is in, and for good if it never
+ * comes: the same quantities, averaged over everything the pilot can see and
+ * fitted to the bake, so that the picture does not jump when it lands. The test
+ * holds these to the bake; a stand-in tuned by eye once ran the lamps at seventy
+ * times their strength and nobody saw it, because by the time you look it is gone.
+ *   sky    first-hit share, floor and slope toward the window; its lean
+ *   bounce colour, and its lean
+ *   lamps  per emitter group: received = k cos / (d^2 + 0.02)
+ */
+export const STANDIN = {
+  sky: [0.095, 0.10], skyLean: [0.44, -0.20, 0], bounce: [0.0021, 0.0022, 0.0036], bounceLean: [0.27, -0.60, 0],
+  lamps: [0.00501, 0.00194, 0.000364, 0.0000767, 0.0000547, 0.0000568, 0.000273, 0.000317],
+};
+const g = (v) => { const s = String(+v.toPrecision(5)); return /[.e]/.test(s) ? s : `${s}.0`; }, gv = (a) => `vec3(${a.map(g).join(', ')})`;
 
 const COMMON = /* glsl */`
 #define PI 3.14159265
@@ -34,6 +49,15 @@ uniform vec3 uEye;                       // ship space
 uniform vec3 uOpO[${NOPEN}], uOpX[${NOPEN}], uOpY[${NOPEN}], uOpZ[${NOPEN}], uOpE[${NEDGE}];
 uniform vec3 uLDir[${NLUM}], uLCol[${NLUM}];
 uniform float uSkyGain;
+uniform float uAdapt, uSteady, uEyeRef;
+/** What the cabin's own light is multiplied by so that it looks the same under
+ *  any sky. The finish pass opens the eye in the dark by this very expression
+ *  (frame.glsl.js, FINISH_FRAG); lamps that did not answer to it would flood the
+ *  room every time the weather went black. */
+float steady() {
+  float amb = max(dot(env_sh(0), vec3(0.2126, 0.7152, 0.0722)) * 0.282095, 1e-4);
+  return pow(uEyeRef / clamp(pow(0.10 / amb, uAdapt), 0.60, 1.9), uSteady);
+}
 float h11(float p) { p = fract(p * 0.1031); p *= p + 33.33; return fract(p * (p + p)); }
 float h21(vec2 p) { vec3 a = fract(vec3(p.xyx) * .1031); a += dot(a, a.yzx + 33.33); return fract((a.x + a.y) * a.z); }
 float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -128,7 +152,7 @@ uniform vec3 uCrack;      // how badly each display's glass is broken
 
 struct Light { vec3 sky, bounce, lamp, bent; float ao, vis; float E[${EMITTERS}]; };
 
-Light gather(vec3 n, vec3 ng) {
+Light gather(vec3 n, vec3 ng, float dim) {
   Light o; float D[9]; vec3 B0, B1;
   if (uXferOn > 0.5) {
     vec4 a = textureLod(uXfer, vec3(vUv.zw, 0.0), 0.0), b = textureLod(uXfer, vec3(vUv.zw, 1.0), 0.0), c = textureLod(uXfer, vec3(vUv.zw, 2.0), 0.0);
@@ -140,27 +164,28 @@ Light gather(vec3 n, vec3 ng) {
     o.E[0] = c.b * c.b * uXferS[2]; o.E[1] = c.a * c.a * uXferS[3]; o.E[2] = d.a * d.a * uXferS[4]; o.E[3] = e.a * e.a * uXferS[5];
     o.E[4] = f.r * f.r * uXferS[6]; o.E[5] = f.g * f.g * uXferS[7]; o.E[6] = f.b * f.b * uXferS[8]; o.E[7] = f.a * f.a * uXferS[9];
   } else {
-    // No bake yet: a cabin-shaped guess. Light comes from ahead and is a tenth of the sky.
-    float w = 0.10 + 0.10 * max(dot(ng, normalize(vec3(0.0, 0.3, -1.0))), 0.0), l = 0.282095 * w;
-    D[0] = l; D[1] = 0.1 * l; D[2] = -1.2 * l; D[3] = 0.0; for (int i = 4; i < 9; i++) D[i] = 0.0;
-    B0 = vec3(0.022); B1 = vec3(0.0, -0.6, 0.0); o.ao = 0.8;
-    for (int i = 0; i < ${EMITTERS}; i++) { vec3 r = uEmitP[i] - vP; o.E[i] = 0.004 * max(dot(ng, normalize(r)), 0.0) / (dot(r, r) + 0.02); }
+    // No bake yet, or none coming: STANDIN.
+    float w = ${g(STANDIN.sky[0])} + ${g(STANDIN.sky[1])} * max(dot(ng, normalize(vec3(0.0, 0.3, -1.0))), 0.0), l = 0.282095 * w;
+    vec3 ln = ${gv(STANDIN.skyLean)} * l; D[0] = l; D[1] = ln.x; D[2] = ln.y; D[3] = ln.z; for (int i = 4; i < 9; i++) D[i] = 0.0;
+    B0 = ${gv(STANDIN.bounce)}; B1 = ${gv(STANDIN.bounceLean)}; o.ao = 0.8;
+    const float K[${EMITTERS}] = float[${EMITTERS}](${STANDIN.lamps.map(g).join(', ')});
+    for (int i = 0; i < ${EMITTERS}; i++) { vec3 r = uEmitP[i] - vP; o.E[i] = K[i] * max(dot(ng, normalize(r)), 0.0) / (dot(r, r) + 0.02); }
   }
   o.vis = D[0] / 0.282095;
   o.bent = normalize(vec3(D[3], D[1], D[2]) + ng * 0.02 * D[0]);
   vec3 s = vec3(0.0); for (int i = 0; i < 9; i++) s += env_sh(i) * D[i];
-  for (int i = 0; i < 4; i++) s += uFill[i] * D[i];
+  for (int i = 0; i < 4; i++) s += uFill[i] * dim * D[i];
   // Relief in light that has no direction of its own: compare the bumped normal
   // with the smooth one against where the light is mostly coming from.
   float g0 = 0.30 + max(dot(ng, o.bent), 0.0), g1 = 0.30 + max(dot(n, o.bent), 0.0);
   float r = clamp(g1 / g0, 0.25, 2.4);
   o.sky = max(s, vec3(0.0)) * r;
-  vec3 L0 = env_sh(0) + uLumSH[0];
-  vec3 t = L0 + (env_sh(1) + uLumSH[1]) * B1.x + (env_sh(2) + uLumSH[2]) * B1.y + (env_sh(3) + uLumSH[3]) * B1.z;
+  vec3 L0 = env_sh(0) + uLumSH[0] + uFill[0] * dim;
+  vec3 t = L0 + (env_sh(1) + uLumSH[1] + uFill[1] * dim) * B1.x + (env_sh(2) + uLumSH[2] + uFill[2] * dim) * B1.y + (env_sh(3) + uLumSH[3]) * B1.z;
   o.bounce = max(t, L0 * 0.15) * B0 * sqrt(r);
   o.lamp = vec3(0.0);
   for (int i = 0; i < ${EMITTERS}; i++) {
-    vec3 dl = normalize(uEmitP[i] - vP); vec3 col = uEmit[i];
+    vec3 dl = normalize(uEmitP[i] - vP); vec3 col = uEmit[i] * dim;
     if (i == ${EMIT.SCREEN_R}) col *= mix(vec3(1.0), crtPhosphor(vCrt), uAft);
     o.lamp += col * o.E[i] * clamp((0.35 + max(dot(n, dl), 0.0)) / (0.35 + max(dot(ng, dl), 0.0)), 0.3, 2.2);
   }
@@ -170,7 +195,7 @@ Light gather(vec3 n, vec3 ng) {
 // --- luminaries ------------------------------------------------------------
 
 /** The fill as something to be reflected. */
-vec3 skylight(vec3 d) { return max(uFill[0] * 0.282095 + (uFill[1] * d.y + uFill[2] * d.z) * 0.488603, vec3(0.0)) * uSkyGain * 0.6; }
+vec3 skylight(vec3 d, float dim) { return dim * max(uFill[0] * 0.282095 + (uFill[1] * d.y + uFill[2] * d.z) * 0.488603, vec3(0.0)) * uSkyGain * 0.6; }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 float shadow(int k, vec3 p, vec3 ng, float nl) {
   vec4 q = uShadowM[k] * vec4(p + ng * (0.0016 + 0.0050 * (1.0 - nl)), 1.0);
@@ -274,7 +299,7 @@ void main() {
     vec2 ck = crackAt(vec2(q.x * A, q.y), vec2(pit.x * A, pit.y), broke * 0.95, 5.0 + sk);
     // A failing driver shifts whole lines, and now and then the lot rolls.
     float roll = uFlicker * smoothstep(0.35, 0.8, vnoise(vec2(uTime * 1.7, 3.0 + sk))); if (roll > 0.02) q.y = fract(q.y + roll * uTime * 1.35);
-    float tear = step(0.985 - 0.16 * (uFlicker + uDead.z), h21(vec2(floor(q.y * 34.0) + sk, fr))); q.x += tear * (h11(fr + sk) - 0.5) * 0.10 + (h21(vec2(floor(q.y * 150.0), fr)) - 0.5) * 0.020 * uFlicker;
+    float tear = step(0.9998 - 0.18 * (uFlicker + uDead.z), h21(vec2(floor(q.y * 34.0) + sk, fr))); q.x += tear * (h11(fr + sk) - 0.5) * 0.10 + (h21(vec2(floor(q.y * 150.0), fr)) - 0.5) * 0.020 * uFlicker;
     vec3 c = vec3(0.0);
     if (k == 0) {
       vec3 a = atlas(${PL('flight')}, q, gx, gy); c = a.r * WHITE + a.g * TEAL * 0.85 + a.b * AMBER;
@@ -360,7 +385,7 @@ void main() {
 #endif
 
   n = normalize(n + T * bump.x + Bt * bump.y);
-  Light L = gather(n, ng);
+  float dim = steady(); Light L = gather(n, ng, dim);
 
   // Dirt lives where the baker says nothing can reach, and dust where it falls.
 #ifndef INST
@@ -382,18 +407,18 @@ void main() {
   vec3 R = reflect(-V, nr); R = normalize(mix(R, n, rough * rough * 0.6));
   vec3 room = bnc * 1.15 + L.lamp * 0.8;
   float pv = portals(vP, R, 0.02 + rough * rough * 1.1) * open;
-  vec3 mir = mix(room, env_radiance(R, rough) * uSpecGain + skylight(R), pv);
+  vec3 mir = mix(room, env_radiance(R, rough) * uSpecGain + skylight(R, dim), pv);
   vec2 ab = envBRDF(rough, nv); col += mir * (f0 * ab.x + ab.y) * so * mix(cav, 1.0, 0.5);
   if (coat > 0.01) {
     float nc = clamp(dot(ng, V), 0.02, 1.0), F = (0.04 + 0.96 * pow(1.0 - nc, 5.0)) * coat; vec3 Rc = reflect(-V, normalize(mix(ng, n, 0.25)));
-    col = col * (1.0 - F) + mix(room, env_radiance(Rc, 0.12) * uSpecGain + skylight(Rc), portals(vP, Rc, 0.03) * open) * F * so;
+    col = col * (1.0 - F) + mix(room, env_radiance(Rc, 0.12) * uSpecGain + skylight(Rc, dim), portals(vP, Rc, 0.03) * open) * F * so;
   }
 
   // Water on the paint, over everything: it takes the window at a shallow angle
   // and breaks it up on whatever is under it. This is what says wet.
   if (sheen > 0.01) {
     float F = 0.035 + 0.965 * pow(1.0 - nv, 4.0); vec3 Rw = reflect(-V, n);
-    col += (env_radiance(Rw, 0.22) * uSpecGain + skylight(Rw)) * portals(vP, Rw, 0.10) * open * F * so * sheen * 1.6;
+    col += (env_radiance(Rw, 0.22) * uSpecGain + skylight(Rw, dim)) * portals(vP, Rw, 0.10) * open * F * so * sheen * 1.6;
   }
 
   for (int i = 0; i < ${NLUM}; i++) {
@@ -410,7 +435,7 @@ void main() {
   // reflected ray stands for the rest. Seen or not is the baker's word.
   vec3 Rm = reflect(-V, n);
   for (int i = 0; i < ${NHOOD + NSIDE}; i++) {
-    int j = i < ${NHOOD} || vP.x < 0.0 ? i : i + ${NSIDE}; vec4 a = uLamps[j * 2], b = uLamps[j * 2 + 1]; int g = int(b.w + 0.5); vec3 e = uEmit[g];
+    int j = i < ${NHOOD} || vP.x < 0.0 ? i : i + ${NSIDE}; vec4 a = uLamps[j * 2], b = uLamps[j * 2 + 1]; int g = int(b.w + 0.5); vec3 e = uEmit[g] * dim;
     if (L.E[g] < 2e-4 || e.r < 0.01) continue;
     vec3 l0 = a.xyz - vP, ld = b.xyz - a.xyz; float rl = dot(Rm, ld), ll = dot(ld, ld), t = clamp((dot(Rm, l0) * rl - dot(l0, ld)) / max(ll - rl * rl, 1e-6), 0.0, 1.0);
     vec3 l = l0 + ld * t, x = dot(l, Rm) * Rm - l; l += x * clamp(a.w / max(length(x), 1e-5), 0.0, 1.0); float d = length(l); l /= d; float up = dot(ng, l); if (up <= 0.0) continue;
@@ -419,7 +444,7 @@ void main() {
     col += e * Fl * min(k, 1.0) * seen;
     if (coat > 0.15) col += e * (0.04 * coat) * min(ggx(ng, V, l, clamp(0.02 + a.w / (2.0 * d), 0.02, 1.0)) * om * 0.02 / (0.02 + sqrt(ll) / (3.0 * d)), 1.0) * seen;
   }
-  fragColor = vec4(max(col + emi, vec3(0.0)), 1.0);
+  fragColor = vec4(max(col + emi * dim, vec3(0.0)), 1.0);
 }
 `;
 function vecOf(name) { const m = MATERIALS.find((x) => x.name === name); return `vec3(${m.albedo.map((v) => v.toFixed(4)).join(', ')})`; }
@@ -449,17 +474,17 @@ void main() {
     vec4 s = texture(uDetail, vec3(vUv * vec2(A, 1.0) * 0.55 + float(k) * 0.37, ${DETAIL.HAMMER}.0)), h = texture(uDetail, vec3(vUv * vec2(A, 1.0) * 0.9 + float(k) * 0.31, ${DETAIL.SCRATCH}.0));
     float smear = smoothstep(0.42, 0.80, s.a); vec2 e2 = abs(vUv * 2.0 - 1.0); float rim = smoothstep(0.90, 1.0, max(e2.x, e2.y));
     float pv = portals(vP, R, 0.010 + 0.05 * smear); c = env_radiance(R, 0.10 + 0.25 * smear) * pv * F * (0.6 + 1.4 * smear);   // coated
-    vec3 amb = max(env_irradiance(n), vec3(0.0)) * 0.12 + uEmit[${EMIT.HOOD_L} + k] * 0.0022 + uEmit[${EMIT.ALARM}] * 0.00002;
+    vec3 amb = max(env_irradiance(n), vec3(0.0)) * 0.12 + (uEmit[${EMIT.HOOD_L} + k] * 0.0022 + uEmit[${EMIT.ALARM}] * 0.00002) * steady();
     float d = 0.010 + 0.024 * smear + 0.08 * rim * (0.5 + s.b) + 0.10 * smoothstep(0.44, 0.30, h.b); c += amb * d * 0.8; a = d * 0.30;
     vec2 pit = k == 0 ? vec2(0.78, 0.70) : k == 1 ? vec2(0.30, 0.38) : vec2(0.36, 0.60); vec2 ck = crackAt(vUv * vec2(A, 1.0), pit * vec2(A, 1.0), broke * 0.95, 5.0 + float(k) * 3.7);
-    float cr = max(ck.x, smoothstep(0.10, 0.02, ck.y) * step(0.5, vnoise(vUv * 160.0)) * step(0.001, broke)); c += (amb * 1.4 + vec3(0.006, 0.018, 0.016)) * cr; a = max(a, cr * 0.55);
+    float cr = max(ck.x, smoothstep(0.10, 0.02, ck.y) * step(0.5, vnoise(vUv * 160.0)) * step(0.001, broke)); c += (amb * 1.4 + vec3(0.006, 0.018, 0.016) * steady()) * cr; a = max(a, cr * 0.55);
     for (int i = 0; i < ${NLUM}; i++) { float p = portals(vP, uLDir[i], 0.02); c += uLCol[i] * p * (0.04 * min(ggx(n, V, uLDir[i], 0.012 + 0.03 * smear), 60.0) + (d + cr) * 0.10 * max(dot(n, uLDir[i]), 0.0)); }
   } else {
     // Panes. The outside is already drawn, wet and scratched, by the pipeline;
     // what is added here is the inside of the ship hanging faintly in front of it.
     float film = texture(uDetail, vec3(vP.xy * 1.3 + vP.z, ${DETAIL.HAMMER}.0)).a;
     // A red room is a red window.
-    c += uEmit[${EMIT.ALARM}] * 0.000040 * (0.92 + 0.16 * film) * (0.5 + 5.0 * F);
+    c += uEmit[${EMIT.ALARM}] * 0.000040 * steady() * (0.92 + 0.16 * film) * (0.5 + 5.0 * F);
   }
   fragColor = vec4(c, a);
 }

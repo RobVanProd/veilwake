@@ -219,26 +219,26 @@ export function buildModel() {
   K.using({ texel: 0.016 }, () => {
     for (let i = 0; i < 8; i++) {
       const w = wall(i), f = w.f, quad = (x0, x1, a0, a1, b0, b1, o) => K.quad(at(f, x0, a0), at(f, x1, a1), at(f, x1, b1), at(f, x0, b0), o);
-      const o = m('navy'), end = TAIL_D, L = w.w, q = HULL_LIGHTS[i];
+      const o = m('hull'), end = TAIL_D, L = w.w, q = HULL_LIGHTS[i];
       if (!q) quad(0, L, end, end, w.d0 + 0.02, w.d1 + 0.02, o);
       else {
         quad(0, L, q.d1, q.d1, w.d0 + 0.02, w.d1 + 0.02, o); quad(0, L, end, end, q.d0, q.d0, o);
         quad(0, q.x0, q.d0, q.d0, q.d1, q.d1, o); quad(q.x1, L, q.d0, q.d0, q.d1, q.d1, o);
         const pl = [[q.x0, q.d0], [q.x1, q.d0], [q.x1, q.d1], [q.x0, q.d1]];
-        K.mitre(f, pl, section([[0.034, 0], [0.034, 0.012, 0.004], [0.010, 0.012, 0.003], [0, 0.002, 0.002], [0, -0.03]]), m('navy', { texel: 0.010 }));
+        K.mitre(f, pl, section([[0.034, 0], [0.034, 0.012, 0.004], [0.010, 0.012, 0.003], [0, 0.002, 0.002], [0, -0.03]]), m('hull', { texel: 0.010 }));
         for (const [x, y] of [[q.x0, q.d0], [q.x1, q.d0], [q.x1, q.d1], [q.x0, q.d1]]) sock(shift(f, x + (x === q.x0 ? -0.021 : 0.021), y + (y === q.d0 ? -0.021 : 0.021), 0.012), 0.007);
       }
     }
     const V = { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, poly = HULL.map((p) => [p[0], p[1]]);
     for (const d of RIBS) {
       const f = { ...V, o: [0, 0, EYE[2] - d] }, t = 0.024, b = 0.021;
-      K.mitre(f, poly, section([[0, b], [-t, b, 0.004], [-t, -b, 0.004], [0, -b]]), m('navy', { texel: 0.011 }));
+      K.mitre(f, poly, section([[0, b], [-t, b, 0.004], [-t, -b, 0.004], [0, -b]]), m('hull', { texel: 0.011 }));
       for (let i = 0; i < 8; i++) { const w = wall(i); for (let k = 0; k < 5; k++) rivet({ ...shift(w.f, w.w * (0.1 + 0.2 * k), d, t) }, 0.0042); }
     }
-    K.fan({ ...V, o: [0, 0, EYE[2] - TAIL_D] , z: [0, 0, -1], x: [-1, 0, 0] }, poly.map(([x, y]) => [-x, y]).reverse(), 0, m('navy', { texel: 0.03 }));
+    K.fan({ ...V, o: [0, 0, EYE[2] - TAIL_D] , z: [0, 0, -1], x: [-1, 0, 0] }, poly.map(([x, y]) => [-x, y]).reverse(), 0, m('hull', { texel: 0.03 }));
     // The way in. Nobody has ever looked round at it.
     const H = { o: E(0, 0.02, TAIL_D + 0.004), x: [-1, 0, 0], y: [0, 1, 0], z: [0, 0, -1] };
-    K.mitre(H, cutRect(0.34, 0.44, 0.13), section([[0.05, 0], [0.05, 0.02, 0.006], [0, 0.02, 0.006], [0, 0.002]]), m('navy', { texel: 0.02 })); K.fan(H, cutRect(0.34, 0.44, 0.13), 0.002, m('navyDeep', { texel: 0.03 }));
+    K.mitre(H, cutRect(0.34, 0.44, 0.13), section([[0.05, 0], [0.05, 0.02, 0.006], [0, 0.02, 0.006], [0, 0.002]]), m('hull', { texel: 0.02 })); K.fan(H, cutRect(0.34, 0.44, 0.13), 0.002, m('navyDeep', { texel: 0.03 }));
   });
 
   // What of the side walls shows: raised plates, seams, a strip lamp, a cable.
@@ -248,7 +248,7 @@ export function buildModel() {
       const w = wall(e), L = w.w, k = s < 0 ? split : 1 - split, bays = [[RIBS[0] + 0.027, Math.min(w.d0, w.d1) + 0.004], [RIBS[1] + 0.028, RIBS[0] - 0.028]];
       for (const [d0, d1] of bays) for (const [x0, x1] of [[0.022, L * k - 0.0035], [L * k + 0.0035, L - 0.022]]) {
         const f = shift(w.f, (x0 + x1) / 2, (d0 + d1) / 2, 0.0050), hx = (x1 - x0) / 2, hy = (d1 - d0) / 2;
-        K.slab(f, cutRect(hx, hy, 0.007), 0.0055, 0.0018, m('navy', { texel: 0.009 }));
+        K.slab(f, cutRect(hx, hy, 0.007), 0.0055, 0.0018, m('hull', { texel: 0.009 }));
         const n = Math.max(2, Math.round(hx * 2 / 0.05)); for (let i = 0; i <= n; i++) for (const q of [-1, 1]) rivet(shift(f, lerp(-hx + 0.012, hx - 0.012, i / n), q * (hy - 0.011), 0), 0.0024);
       }
     }
@@ -303,7 +303,7 @@ export function buildModel() {
 
   const UP = (o) => ({ o, x: [1, 0, 0], y: [0, 0, -1], z: [0, 1, 0] });
   {
-    const f = UP(E(0, -0.4055, 0.655 + 0.23)); K.slab(f, cutRect(0.655, 0.23, 0.080), 0.12, 0.005, m('desk', { texel: 0.014, base: true }));
+    const f = UP(E(0, -0.4055, 0.655 + 0.23)); K.slab(f, cutRect(0.655, 0.23, 0.080), 0.46, 0.005, m('desk', { texel: 0.014, base: true }));
     for (const x of [-0.62, -0.31, 0, 0.31, 0.62]) sock(shift(f, x * 0.93, -0.217, 0), 0.0045, { h: 0.5, washer: false });
     // Lamps below the cases, for finding a dropped pencil.
     for (const s of [-1, 1]) { const g = s < 0 ? EMIT.LAMPS_P : EMIT.LAMPS_S, D = DISPLAYS[s < 0 ? 0 : 2], p = at(D.f, s * (D.hx + 0.012), -D.hy + 0.012, -0.05); strip([p[0], EYE[1] - 0.393, p[2] - 0.05], [p[0] + s * 0.03, EYE[1] - 0.393, p[2] + 0.03], 0.0040, g, norm([s * 0.6, 0.7, 0.2]), 1.2); }
