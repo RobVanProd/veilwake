@@ -387,9 +387,9 @@ const VERTEX = /* glsl */`
     vec3 at = (uBody * vec4(cc + q_rot(qq, a), 1.0)).xyz;
     // Never thinner than the pixel it lands on; fainter instead, below.
     float r = length(position.xy), least = 0.6 * pixel_at(at);
-    p = a + (sx * position.x + sy * position.y) * max(1.0, least / max(r, 1e-3)); n = normalize(sx * normal.x + sy * normal.y + 1e-5);
+    p = a + (sx * position.x + sy * position.y) * max(1.0, least / max(r, 1e-3)); n = normalize(sx * position.x + sy * position.y);
     vSkin.x = clamp(r / least, 0.25, 1.0);
-    vRest = vec3(position.xy, u * aAux.z); vRestN = vec3(normal.xy, 0.0);
+    vRest = vec3(position.xy, u * aAux.z); vRestN = vec3(normalize(position.xy), 0.0);
   } else {
     float w = uTime * 1.1 - s * 30.0;
     p = position; p.x += aAux.z * aPart.w * (0.20 + 0.16 * uSwim) * sin(w);
@@ -414,10 +414,10 @@ const SURFACE = /* glsl */`
   vec3 rn = normalize(vRestN + 1e-5);
   float gum = vSkin.z, bone = vSkin.w;
   Detail a = detail3(vRest / 21.0, rn, D_HIDE), b = detail3(vRest / 5.3, rn, D_HIDE), f = detail3(vRest / 6.1, rn, D_FLESH);
-  Detail g = detail3(vRest / 9.0, rn, D_GROWTH), v = detail3(vRest / 17.0, rn, D_VEIN);
+  Detail g = detail3(vRest / 9.0, rn, D_GROWTH), v = detail3(vRest / 17.0, rn, D_VEIN), e = detail3(vRest / 1.45, rn, D_HIDE);
   float hidey = (1.0 - gum) * (1.0 - bone);
   float grow = smoothstep(0.25, 0.75, vTone.x + 0.5 * (a.a - 0.5)) * g.a * hidey;
-  vec3 grad = (a.g * 0.85 + b.g * 0.55) * hidey + f.g * 1.1 * gum + g.g * 1.3 * grow + v.g * 0.35 * vTone.z * hidey;
+  vec3 grad = (a.g * 0.85 + b.g * 0.60 + e.g * 0.55) * hidey + f.g * 1.1 * gum + g.g * 1.3 * grow + v.g * 0.35 * vTone.z * hidey;
 
   if (kind == 0) {
     s.N = tilt(s.N, mat3(uBody) * q_rot(vPose, grad));
@@ -439,7 +439,10 @@ const SURFACE = /* glsl */`
     s.inside = mix(vec3(0.20, 0.055, 0.040), vec3(0.42, 0.075, 0.055), gum);
     s.rough = mix(mix(0.62, 0.45, a.h), 0.42, max(gum, bone)) + 0.3 * grow; s.coat = mix(0.55 + 0.45 * (1.0 - a.h), 1.0, gum) * (1.0 - 0.7 * grow);
     s.coat *= 1.0 - 0.75 * bone * (1.0 - gum); s.coatRough = mix(0.34, 0.20, gum);
-    s.ao *= mix(1.0, a.h, 0.35 * hidey) * mix(1.0, 0.35, bone * smoothstep(0.55, 0.0, t));
+    // Wet, not lacquered: water sits in the creases and dries off the crowns.
+    float dry = hidey * smoothstep(0.30, 0.62, 0.6 * b.h + 0.4 * e.h + 0.35 * (a.a - 0.5));
+    s.coat *= 1.0 - 0.88 * dry; s.coatRough += 0.16 * hidey; s.rough += 0.14 * dry; s.albedo *= mix(1.0, 0.65 + 0.7 * e.h, hidey);
+    s.ao *= mix(1.0, a.h, 0.35 * hidey) * mix(1.0, 0.45 + 0.75 * b.h, 0.7 * hidey) * mix(1.0, 0.35, bone * smoothstep(0.55, 0.0, t));
     // Something is still alight down there. It beats, and it goes dark as it swallows.
     if (deep > 0.0) {
       float beat = 0.75 + 0.25 * sin(uTime * 2.6) + 0.35 * sin(uTime * 0.7 - deep * 9.0);
@@ -476,7 +479,11 @@ const SURFACE = /* glsl */`
     float worn = smoothstep(0.52, 1.0, max(abs(t), u));
     if (a.a * 0.55 + wear(vRest) < 0.30 * worn * worn) discard;
   } else if (kind == 2) {
-    s.albedo = mix(vec3(0.016, 0.013, 0.014), vec3(0.060, 0.050, 0.046), vTone.y) * vSkin.x; s.inside = vec3(0.20, 0.10, 0.075) * vSkin.x; s.thin = 0.4; s.coat = 0.4 * vSkin.x;
+    s.N = normalize(dot(vN, s.V) < 0.0 ? -vN : vN);
+    // Ringed like a worm, and clear enough at the edges to have something inside.
+    float keep, ring = ridges(vRest.z / 0.9 + 0.3 * a.a, 1.5, keep), edge = 1.0 - max(dot(s.N, s.V), 0.0); ring = mix(0.5, ring, keep);
+    s.albedo = mix(vec3(0.010, 0.009, 0.011), vec3(0.052, 0.040, 0.038), vTone.y) * (0.5 + ring) * vSkin.x; s.inside = vec3(0.22, 0.09, 0.07) * vSkin.x; s.thin = 0.15 + 0.4 * edge * edge;
+    s.ao = mix(1.0, 0.5 + 0.6 * ring, 0.7); s.rough = 0.6; s.coat = 0.45 * vSkin.x; s.coatRough = 0.38;
   } else {
     s.N = tilt(s.N, mat3(uBody) * q_rot(vPose, vec3(0.0, a.g.y + 0.5 * v.g.y, a.g.z + 0.5 * v.g.z) * 0.8));
     s.albedo = vec3(0.016, 0.017, 0.019) * (0.5 + a.a); s.inside = vec3(0.24, 0.085, 0.052) * (1.0 - 0.8 * v.a); s.rough = 0.5;
