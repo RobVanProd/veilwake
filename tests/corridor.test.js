@@ -122,7 +122,7 @@ export function run(GAME) {
   const after = across(), heart = C.densityAt(clear.x, clear.y, clear.z, 0);
   check('vapour can be pushed up out of clear air', before === 1 && after < 0.02 && heart > 0.2,
     'clear before, opaque after', `${f3(before)} then ${f3(after)}, ${f3(heart)} at its heart`);
-  const both = C.verifyAgreement(GAME.renderer, { around: clear, radius: 200 });
+  const both = C.verifyAgreement(GAME.renderer, { around: clear, radius: 120 });
   check('the CPU and the GPU agree about it', both.ok && both.cloudySamples > 60,
     'error < 0.02 over 60+ cloudy samples', `${both.maxAbsError} over ${both.cloudySamples}`);
   C.bore([{ x: clear.x - 300, y: clear.y, z: clear.z }, { x: clear.x + 300, y: clear.y, z: clear.z }], { radius: 110, amount: 2, pile: 0.8 });

@@ -109,6 +109,7 @@ uniform vec4 uGlass;           // wetness, frost, airspeed 0..1, time
 uniform vec4 uCrack[4];        // xy on the glass, z size, w seed; z 0 is no crack
 uniform vec3 uGlassLight;      // what scratches and dust catch
 uniform float uAspect;
+uniform vec3 uRim[4];          // the pane's edge as half planes on (abs x, y), inward
 
 float h11(float p) { p = fract(p * 0.1031); p *= p + 33.33; return fract(p * (p + p)); }
 vec2 h22(vec2 p) { vec3 a = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973)); a += dot(a, a.yzx + 33.33); return fract((a.xx + a.yz) * a.zy); }
@@ -141,6 +142,31 @@ vec3 beads(vec2 g, float scale, float wet, float t, float seed) {
   vec2 tang = vec2(-dir.y, dir.x);
   vec2 slope = (tang * o.x + dir * o.y) / max(rad, 1e-3) * d;
   return vec3(slope, smoothstep(1.0, 0.72, d));
+}
+
+// What the gasket holds. Water that has run to the edge of a pane stays there:
+// fine and still, thick against the frame and gone a hand's breadth in, whether
+// or not it is raining in the middle. Slope in xy, coverage in z.
+vec3 dew(vec2 g, float scale, float much, float seed) {
+  vec2 p = g * scale, i = floor(p), f = fract(p) - 0.5, r = h22(i + seed);
+  if (h21(i * 1.7 + seed) > much) return vec3(0.0);
+  vec2 o = f - (r - 0.5) * 0.55; o.y *= 0.86;
+  float rad = 0.07 + 0.27 * r.x * r.y, d = length(o) / rad;
+  return d > 1.0 ? vec3(0.0) : vec3(o / rad * d, smoothstep(1.0, 0.65, d));
+}
+
+// And what the top rail lets go of: threads that wander down from it, each with
+// a drop at the end that gets heavier, hangs, and goes.
+vec3 runs(vec2 g, float below, float t, float seed) {
+  float lane = floor(g.x * 26.0 + seed), h = h11(lane * 1.3 + seed);
+  if (h > 0.42) return vec3(0.0);
+  float life = fract(t * (0.012 + 0.03 * h11(lane + 3.0)) + h * 7.0), len = (0.05 + 0.34 * h11(lane * 2.1 + seed)) * (life < 0.85 ? pow(life / 0.85, 0.35) : 1.0);
+  float x = (fract(g.x * 26.0 + seed) - 0.5 - (vn(vec2(below * 14.0, lane)) - 0.5) * 0.45) / 26.0;
+  float s = below / len; if (s > 1.12) return vec3(0.0);
+  float w = 0.0011 + 0.0007 * h11(lane * 5.0), thread = smoothstep(w, w * 0.4, abs(x)) * smoothstep(1.0, 0.9, s) * step(0.30, vn(vec2(below * 60.0, lane * 3.0)));
+  vec2 e = vec2(x, (below - len) * 0.7) / 0.0052; float d = length(e);
+  if (d < 1.0) return vec3(e.x, -e.y, 1.0) * vec3(d, d, smoothstep(1.0, 0.7, d));
+  return vec3(clamp(x / w, -1.0, 1.0) * thread, 0.0, thread * 0.8);
 }
 
 // Laminated glass, struck: straight radials that jink where they meet a flaw,
@@ -194,6 +220,21 @@ void main() {
     slope = a.xy * a.z + c.xy * c.z * 0.7 * (1.0 - a.z) + e.xy * e.z * 0.45 * (1.0 - max(a.z, c.z));
     cover = max(a.z, max(c.z, e.z * 0.7));
   }
+  if (q.z < 0.0) {
+    vec2 m = vec2(abs(g.x), g.y);
+    float in_ = 9.0, held = 0.0, k = mix(20.0, 7.5, vn(g * 3.1 + 4.0));
+    for (int i = 0; i < 4; i++) { float e = dot(uRim[i].xy, m) + uRim[i].z; in_ = min(in_, e); held += exp(-max(e, 0.0) * k); }
+    if (in_ > 0.0) {
+      // Never an even border: the corners get it from both sides, and it pools.
+      held *= (0.35 + 1.1 * vn(g * 6.0)) * (0.75 + 0.5 * wet);
+      vec3 a = dew(g, 34.0, held * 0.34, 3.0), c = dew(g + 0.013, 74.0, held * 0.6, 11.0), e = dew(g - 0.021, 150.0, held * 0.95, 23.0);
+      // Straight down from whichever part of the rail is overhead.
+      float below = min((dot(uRim[0].xy, m) + uRim[0].z) / -uRim[0].y, (dot(uRim[1].xy, m) + uRim[1].z) / -uRim[1].y);
+      vec3 r = runs(g, below, uGlass.w, 2.0);
+      vec3 w = r.z > 0.05 ? r : a.z > 0.05 ? a : c.z > 0.05 ? c : e;
+      if (w.z > cover) { slope = mix(slope, w.xy, w.z); cover = max(cover, w.z * 0.95); }
+    }
+  }
   // Breath and rime: creeps in from the frame, thins where the beads have run.
   float edge = smoothstep(0.45, 1.5, length(g * vec2(0.85, 1.25)));
   float fr = uGlass.y * clamp(edge * 1.3 + (vn(g * 5.0) - 0.45) * 0.7 + (vn(g * 31.0) - 0.5) * 0.35, 0.0, 1.0);
@@ -210,8 +251,16 @@ void main() {
   vec3 soft = texture(uSoft, uv).rgb;
   vec3 col = mix(sharp, soft, clamp(fr * 0.94 + cover * 0.25, 0.0, 1.0));
   col *= 1.0 - cover * 0.10;
-  // A bead has a bright limb on the side away from the light behind it.
-  col += soft * cover * pow(clamp(length(slope), 0.0, 1.0), 4.0) * 0.5;
+  if (cover > 0.0) {
+    // A drop is a fisheye: it holds the whole scene upside down, so on dark
+    // glass it is as bright as the brightest thing ahead of the ship.
+    vec3 sky = max(max(texture(uSoft, vec2(0.25, 0.42)).rgb, texture(uSoft, vec2(0.75, 0.42)).rgb), texture(uSoft, vec2(0.5, 0.68)).rgb);
+    vec3 held = mix(texture(uSoft, clamp(vUv - slope * 0.42, vec2(0.02), vec2(0.98))).rgb, sky, 0.25);
+    float limb = pow(clamp(length(slope), 0.0, 1.0), 3.0);
+    col = mix(col, held, cover * 0.55);
+    col += sky * cover * limb * smoothstep(0.3, -0.8, slope.y) * 0.8;
+    col += (sky * 2.2 + uGlassLight * 0.10) * cover * smoothstep(0.17, 0.03, distance(slope, vec2(-0.10, 0.15)));
+  }
 
   // Wear. Hairlines that only exist when something bright is behind them.
   // Wiped in arcs, because that is how glass gets scratched.

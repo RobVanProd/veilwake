@@ -218,8 +218,10 @@ const VERTEX = /* glsl */`
     #define TRAIL(S, U) (tip * (1.0 - 0.18 * (U)) + vec3(sin(w + (U)), cos(w * 0.83 + sd * 9.0), 0.0) * r2 * 0.55)
     vec3 c2; vec4 q2; spine_at(s, c, q); spine_at(s + 0.004, c2, q2);
     vec3 a = (uBody * vec4(c + q_rot(q, TRAIL(s, u)), 1.0)).xyz, b = (uBody * vec4(c2 + q_rot(q2, TRAIL(s, u)), 1.0)).xyz;
-    vec3 V = normalize(cameraPosition - a), sd3 = normalize(cross(b - a + 1e-4, V) + 1e-5); float wd = mix(0.035, 0.26, sqrt(u)) * (0.4 + 1.1 * sd), least = 0.6 * pixel_at(a);
-    vP = a + sd3 * position.x * max(wd, least); vN = V; vPose = vec4(0.0, 0.0, 0.0, 1.0); vRest = vec3(position.x * wd, run, sd * 50.0 + sg * 13.0 + k * 7.0); vMore = vec4(clamp(wd / least, 0.45, 1.0) * mix(0.42, 1.0, smoothstep(25.0, 160.0, distance(a, cameraPosition))), position.x, 0.0, 0.0);
+    vec3 V = normalize(cameraPosition - a), sd3 = normalize(cross(b - a + 1e-4, V) + 1e-5); float px = pixel_at(a), wd = mix(0.035, 0.26, sqrt(u)) * (0.4 + 1.1 * sd), least = 0.6 * px;
+    // A line at any distance: a fixed width in the world would be a sheet across
+    // the glass to anyone who flew through it.
+    vP = a + sd3 * position.x * clamp(wd, least, 2.2 * px) * smoothstep(18.0, 32.0, distance(a, cameraPosition)); vN = V; vPose = vec4(0.0, 0.0, 0.0, 1.0); vRest = vec3(position.x * wd, run, sd * 50.0 + sg * 13.0 + k * 7.0); vMore = vec4(clamp(wd / least, 0.45, 1.0), position.x, 0.0, 0.0);
     world = true;
   }
   if (!world) { spine_at(s, c, q); vP = (uBody * vec4(c + q_rot(q, p), 1.0)).xyz; vN = mat3(uBody) * q_rot(q, n); vPose = q; }
@@ -238,8 +240,14 @@ const SURFACE = /* glsl */`
     // solid, because the march needs a depth to stop at, and faded into whatever
     // the probe says is behind it.
     float fine = detail2(vec2(vRest.y / 26.0 - uTime * 0.05, vRest.z * 0.137), D_FLESH).h, broad = detail2(vec2(vRest.y / 90.0, vRest.z * 0.31), D_HIDE).h;
-    float on = smoothstep(0.05, 0.6, uSpeed) * smoothstep(0.0, 0.03, u) * (1.0 - u) * smoothstep(0.30, 0.75, 0.6 * fine + 0.5 * broad + 0.25 * (1.0 - u));
-    float al = on * vMore.x * (1.0 - vMore.y * vMore.y); if (al < 0.07) discard;
+    // Up close it comes apart. Nothing inside thirty-five metres, all of it by
+    // ninety, and between the two the gaps in the noise open until they meet.
+    float gone = 1.0 - smoothstep(35.0, 90.0, distance(vP, cameraPosition)), body = 0.6 * fine + 0.5 * broad + 0.25 * (1.0 - u);
+    float on = smoothstep(0.05, 0.6, uSpeed) * smoothstep(0.0, 0.03, u) * (1.0 - u) * smoothstep(0.30, 0.75, body - 1.1 * gone) * (1.0 - gone);
+    float al = on * vMore.x * (1.0 - vMore.y * vMore.y);
+    // And its edges are a scatter of drops, not a cut.
+    float grain = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    if (al < 0.02 + 0.30 * grain) discard;
     vec3 up = uEnvFromWorld * vec3(0.0, 1.0, 0.0); s.albedo = vec3(0.0); s.f0 = 0.0; s.coat = 0.0; s.thin = 0.0; s.ao = 0.0;
     vec3 sun = vec3(0.0); for (int i = 0; i < 3; i++) sun += uSunCol3[i] * uShade[i];
     vec3 lit = 0.11 * env_irradiance(up) + 0.07 * env_irradiance(-up) + 0.022 * sun;
@@ -248,6 +256,8 @@ const SURFACE = /* glsl */`
     if (kind >= 2) s.N = normalize(dot(vN, s.V) < 0.0 ? -vN : vN);
     vec3 rn = normalize(vRestN + 1e-5), r = vRest + uSeed * vec3(3.1, 7.7, 5.3);
     Detail a = detail3(r / 5.2, rn, D_HIDE), b = detail3(r / 1.7, rn, D_HIDE), f = detail3(r / 2.6, rn, D_FLESH), v = detail3(r / 6.4, rn, D_VEIN);
+    // What there is to see of the inside of a mouth from inside it.
+    Detail fine = detail3(r / 0.62, rn, D_FLESH), sore = detail3(r / 1.9, rn, D_VEIN); f.g += fine.g * 0.7 + sore.g * 0.4; f.h = clamp(f.h * (0.55 + 0.9 * fine.h) - 0.25 * sore.a, 0.0, 1.0);
     float gum = vSkin.z, bone = vSkin.w; mat3 M = mat3(uBody);
     if (kind == 0) {
       s.N = tilt(s.N, M * q_rot(vPose, (a.g * 0.55 + b.g * 0.35) * (1.0 - gum) + f.g * gum));
@@ -270,7 +280,7 @@ const SURFACE = /* glsl */`
       float ray = vTone.x;
       s.albedo = mix(vec3(0.011, 0.012, 0.015), vec3(0.050, 0.046, 0.044), ray * 0.7) * (0.5 + a.a); s.albedo = mix(s.albedo, vec3(0.12, 0.11, 0.09), bone);
       s.inside = mix(vec3(0.34, 0.085, 0.055), vec3(0.26, 0.15, 0.12), u) * (1.0 - 0.8 * v.a) * (1.0 - 0.6 * ray); s.rough = 0.5; s.coat = 0.85; s.coatRough = 0.24;
-      float edge = kind == 2 ? max(u * u, smoothstep(0.35, 0.0, vPart.w)) : vMore.x + smoothstep(0.4, 1.0, u); if (a.a * 0.8 < (kind == 4 ? 0.12 : 0.26) * edge * edge) discard;
+      float edge = kind == 2 ? max(0.55 * u * u, smoothstep(0.35, 0.0, vPart.w)) * smoothstep(1.0, 0.72, u) : vMore.x + smoothstep(0.4, 1.0, u); if (a.a * 0.8 < (kind == 4 ? 0.12 : 0.26) * edge * edge) discard;
     } else {
       s.albedo = vec3(0.035, 0.032, 0.030) * vSkin.x; s.inside = vec3(0.22, 0.09, 0.07) * vSkin.x; s.coat = 0.6 * vSkin.x;
     }

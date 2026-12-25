@@ -54,6 +54,18 @@ class View {
   }
 }
 
+/**
+ * The edge of the forward pane for the glass shader, from its starboard corners
+ * in the pilot's tangent plane, top to bottom. Symmetrical, so four half planes.
+ */
+export function rimOf(corners) {
+  const e = [[[0, corners[0][1]], corners[0]], ...corners.slice(1).map((c, i) => [corners[i], c])];
+  return e.map(([a, b]) => {
+    const x = b[0] - a[0], y = b[1] - a[1], l = Math.hypot(x, y) || 1;
+    return new THREE.Vector3(y / l, -x / l, (x * a[1] - y * a[0]) / l);
+  });
+}
+
 export class FramePipeline {
   /** @param {import('./clouds.js').CloudSystem} clouds */
   constructor(clouds) {
@@ -110,7 +122,7 @@ export class FramePipeline {
       // Its own reach and stride: the interior wants to know that there is a
       // wall of cloud to port, not what the wall looks like.
       uMaxDist: { value: 9000 }, uStepRange: { value: new THREE.Vector4(24, 0.075, 420, 70) },
-      uTauCap: { value: 0.7 }, uCoarseMax: { value: 260 }, uDetailFade: { value: new THREE.Vector2(1, 2) },
+      uTauCap: { value: 0.7 }, uCoarseMax: { value: 260 }, uStride: { value: 0.1875 }, uEntry: { value: 1 }, uDetailFade: { value: new THREE.Vector2(1, 2) },
     }, {
       ENV_PROBE: 1, MARCH_STEPS: 72, LIGHT_STEPS: 3, MS_OCTAVES: 3, SHAFT_STEPS: 3, LIGHT_SHADOW_TAPS: 2,
       MAX_LIGHTS: mu.uLightPos.value.length,
@@ -122,6 +134,7 @@ export class FramePipeline {
       uShipFromWorld: this.env.uEnvFromWorld, uEyeShip: { value: new THREE.Vector3() },
       uGlass: { value: new THREE.Vector4() }, uCrack: { value: this.cracks },
       uGlassLight: { value: this.glass.light }, uAspect: { value: 1.78 },
+      uRim: { value: rimOf([[0.811, 0.587], [1.035, 0.203], [1.035, -0.128], [0.891, -0.347]]) },
     });
     this.downMat = pass(DOWN_FRAG, { uSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uFirst: { value: 0 } });
     this.upMat = pass(UP_FRAG, { uSrc: { value: null }, uPrev: { value: null }, uTexel: { value: new THREE.Vector2() }, uMix: { value: 0.6 } });

@@ -73,6 +73,8 @@ uniform vec3  uWeatherAdvect;
 uniform vec4  uBreath;       // two travelling-wave phases, two amplitudes
 uniform vec2  uCoverage;     // gain, bias
 uniform vec2  uErosion;      // detail strength, how fast coverage falls with height
+uniform vec2  uLobe;         // strength of the billows, and 1/their period
+uniform vec4  uDetailMean;    // what the detail volume averages to
 uniform float uMicro;        // strength of the near-field octave; rendering only
 uniform float uDensityScale;
 
@@ -168,7 +170,7 @@ bool vw_possible(vec3 p, float soft) {
   float grad = vw_heightGradient(h, w.g);
   if (grad > 1.0 - cov - soft * 0.5) return true;
   // Pushed-up vapour is the one kind of cloud the weather map cannot predict.
-  return vw_toBillow(p) <= 0.0 && vw_hole(p).y > 0.54;
+  return vw_toBillow(p) <= 0.0 && vw_hole(p).y > 0.51;
 }
 
 // Density at a point in cloud space, in [0, uDensityScale].
@@ -196,6 +198,19 @@ float vw_carveKeep(vec2 hole, float n) {
 
 // How close the sample is to the eye, 1 to 0. Set by the march before it asks.
 float vw_near = 0.0;
+// How much of the billows a sample takes that is not asking for the fine detail.
+// The march and the start of the shadow want them at any range; they are a
+// hundred metres across and are what a cloud is seen to be made of.
+float vw_lobes = 0.0;
+// The stride the sample was reached by, metres, and 0 for anything that is not
+// the view march. A cell the march steps over is not detail, it is a coin toss a
+// pixel, and it was most of the speckle on every mass past half a kilometre: 16 m
+// cells, sampled every thirty. An octave goes to its own mean before that.
+float vw_step = 0.0;
+vec4 vw_octaves(vec4 n, vec3 cells) {
+  vec4 lost = smoothstep(vec4(0.30), vec4(0.80), vw_step / vec4(cells, cells.y));
+  return mix(n, uDetailMean, lost);
+}
 
 float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   h = vw_heightFraction(p);
@@ -228,11 +243,13 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
 
   float d = coverage > 0.001 ? vw_remap(base * grad, 1.0 - coverage - soft * 0.5, 1.0 + soft * 0.35) * coverage : 0.0;
   // New cloud, out of the same noise, wherever something has pushed enough of it
-  // up. At three times the frequency: the body octaves are features of a cloud a
-  // kilometre across, and this is two hundred metres of it, boiling.
+  // up. What was pushed only says how far in this is; where the surface is, is up
+  // to the noise, and it may move it by most of the radius. Anything gentler and
+  // the front is a smooth white ball in a sky full of cloud.
   if (billow > 0.0) {
-    vec4 b = texture(uShape, (p + uShapeAdvect) * (uPeriodInv.x * 3.0));
-    d = max(d, vw_remap(b.r * 0.40 + b.g * 0.35 + b.b * 0.25, 1.0 - 1.15 * billow, 1.0));
+    vec4 b = vw_octaves(texture(uDetail, (p.yzx + uShapeAdvect.yzx) * (uLobe.y * 2.0)), vec3(128.0, 64.0, 32.0));
+    float held = clamp((0.70 - (b.r * 0.50 + b.g * 0.32 + b.b * 0.18)) * 2.6, 0.0, 1.0);
+    d = max(d, clamp((billow - held * 0.92) * 1.5, 0.0, 0.58));
   }
   if (d <= 0.0) return 0.0;
 
@@ -241,8 +258,20 @@ float vw_density(vec3 p, float detailLod, float soft, out float h, out vec4 w) {
   // Nothing displaces a hole deeper than this back into being cloud.
   if (hole.x > 0.88) return 0.0;
 
+  float lobes = max(min(detailLod * 4.0, 1.0), vw_lobes) * uLobe.x;
+  if (lobes > 0.0) {
+    // The octaves between the body, whose smallest cell is 256 m, and the fine
+    // texture, whose largest is 64. Without them a cloud was a smooth mass with a
+    // rash. Swizzled, so that it never lines up with the fine use of the same
+    // texture, and riding with the body, because it is the body.
+    vec4 l = vw_octaves(texture(uDetail, (p.zxy + uShapeAdvect.zxy) * uLobe.y), vec3(256.0, 128.0, 64.0));
+    float puff = l.r * 0.50 + l.g * 0.33 + l.b * 0.17;
+    d = vw_remap(d, (1.0 - puff) * lobes * (1.0 - smoothstep(0.55, 1.0, d)), 1.0);
+    if (d <= 0.0) return 0.0;
+  }
+
   if (detailLod > 0.0) {
-    vec4 dt = texture(uDetail, (p + uDetailAdvect) * uPeriodInv.y);
+    vec4 dt = vw_octaves(texture(uDetail, (p + uDetailAdvect) * uPeriodInv.y), vec3(64.0, 32.0, 16.0));
     float dfbm = dt.r * 0.625 + dt.g * 0.25 + dt.b * 0.125;
     dfbm = mix(dfbm, dt.a, 0.30);
     if (holed) d = min(d * vw_carveKeep(hole, mix(wfbm, dfbm, min(detailLod, 1.0))), 1.0);
@@ -304,6 +333,8 @@ uniform float uMaxDist;
 uniform vec4  uStepRange;    // fine minimum, growth per metre, maximum, coarse minimum
 uniform vec2  uDetailFade;   // range where the fine texture fades out
 uniform float uSoftK;        // how fast field contrast falls off with step size
+uniform float uStride;       // how fast the empty-space search lengthens, per metre
+uniform float uEntry;        // share of a step taken at a time while a surface is being decided
 uniform float uTauCap;       // most optical depth one step may cover
 uniform float uCoarseMax;    // longest stride the empty-space search may take
 
@@ -362,7 +393,7 @@ float vw_hg(float c, float g) {
 // bored out is a wall forty metres thick with nothing either side of it, and a
 // stride longer than that hits it in some pixels and not in their neighbours.
 float vw_stride(vec3 p, float t) {
-  float s = clamp(t * uStepRange.y * 2.5, uStepRange.w, uCoarseMax);
+  float s = clamp(t * uStride, uStepRange.w, uCoarseMax);
   return min(s, max(14.0 + t * 0.02, vw_toBillow(p)));
 }
 
@@ -402,6 +433,7 @@ float vw_lightMarch(vec3 p, float soft, float jit) {
     // instead of resolving into a handful of hard streaks — just not so fast
     // that it erases the occluder that cast it.
     vec3 q = p + uSunDir * t + VW_CONE[i & 7] * (t * uLightShape.y);
+    if (i == 3) vw_lobes = 0.0;
     depth += vw_density(q, 0.0, soft, h, w) * step;
     t += step;
     step *= uLightShape.x;
@@ -835,6 +867,7 @@ void main() {
 
   bool coarse = true;
   int miss = 0;
+  float tClear = t0;      // the last place that was looked at and was empty
 
   for (int i = 0; i < MARCH_STEPS; i++) {
     if (t >= t1 || trans < 0.005) break;
@@ -882,16 +915,37 @@ void main() {
 
     float lod = 1.0 - smoothstep(uDetailFade.x, uDetailFade.y, t);
     vw_near = 1.0 - smoothstep(120.0, 620.0, t);
+    float puffs = 1.0 - smoothstep(0.10, 0.34, soft);
+    vw_lobes = puffs;
+    vw_step = ds;
     float d = vw_density(p, lod, soft, h, w);
+    if (d > 0.0 && tClear > 0.0 && t - tClear > uStepRange.x * 0.35) {
+      // Into something, from outside it: go back and find the face of it. The
+      // light changes most of its range in the first few tens of metres, so a
+      // first sample that lands anywhere in a forty metre step is a different
+      // brightness in every pixel. Four looks, none of which is lit.
+      float a = tClear, b = t; float hb; vec4 wb;
+      for (int k = 0; k < 4; k++) {
+        float m = 0.5 * (a + b);
+        if (vw_density(uCamPos + rd * m, lod, soft, hb, wb) > 0.0) b = m; else a = m;
+      }
+      t = b + ds * uEntry * jit;
+      p = uCamPos + rd * t;
+      d = max(vw_density(p, lod, soft, h, w), 1e-4);
+    }
+    if (d > 0.0) tClear = -1.0;
     vw_near = 0.0;
 
     if (d <= 0.0) {
+      vw_lobes = 0.0;
+      vw_step = 0.0;
       // Do not go back to the search immediately: the inside of a cloud is full
       // of small holes, and bouncing between modes costs more than walking
       // through. And when it does hand back, the conservative test has to agree
       // there is nothing here — otherwise the search says "possible", rewinds a
       // stride, and the two trade the ray back and forth over the same hundred
       // metres until the step budget is gone.
+      tClear = t;
       if (++miss > 4) {
         miss = 0;
         if (!vw_possible(p, soft)) coarse = true;
@@ -920,7 +974,7 @@ void main() {
     // woven stipple. Past about a quarter transmittance nothing further is
     // visible and the step can grow without anyone seeing it.
     float grow = 1.0 + smoothstep(0.75, 0.15, trans) * 3.5;
-    ds = min(ds * grow, uTauCap * grow / (uSigmaT * d));
+    ds = min(ds * grow * mix(uEntry, 1.0, smoothstep(0.96, 0.55, trans)), uTauCap * grow / (uSigmaT * d));
 
     float lightDepth = vw_lightMarch(p, soft, jit2);
     vec3 energy = vw_scatterEnergy(lightDepth, d, cosT);
@@ -938,8 +992,11 @@ void main() {
     // With the fine texture while the sample is close enough to have been drawn
     // with it: the shaded face of a mass is lit by nothing but this, so a tap at
     // base detail leaves every shadow a flat wall of one blue.
+    vw_lobes = puffs;
     float near = vw_density(p + (vec3(0.0, 0.9, 0.0) - rd) * mix(26.0, 15.0, lod), lod, soft, oh, ow);
     float over = vw_density(p + vec3(0.0, 85.0, 0.0), 0.0, soft, oh, ow);
+    vw_lobes = 0.0;
+    vw_step = 0.0;
     float open = exp(-(near * 1.7 + over * 1.1));
     amb *= uCavity.x + uCavity.y * open;
 

@@ -858,7 +858,12 @@ actionable. Nothing on the HUD needs to duplicate it.
 **The dart.** From the fresh end of the trail it winds up for 0.75 s, screeching, and rams along the
 line the trail gives it at 235 m/s. It stops reading the trail when it launches, so leaving the line
 during the windup throws it: 8 darts in 8 hit a ship that held its line, and none in 8 hit one that
-broke off.
+broke off. It needs a run of at least 240 m at it, which is what keeps the warning above 2.7 s.
+
+Having struck, it does not pass through the ship. The hull turns it to whichever side it was already on;
+it slides past nine metres off, jaw first and tail last, crosses the bow and draws ahead, so the thing
+that hit the pilot from behind is the next thing in the windscreen. That is contact and not sense:
+nothing it decides uses it.
 `DART`, `strike.js`.
 
 ---

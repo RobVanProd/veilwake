@@ -253,7 +253,7 @@ export class CarveVolume {
                 if (old > NEUTRAL) continue;
                 // Rounded, for the reason capsule() is: it has to come apart
                 // from the outside in, and a flat one goes out like a lamp.
-                const v = NEUTRAL - PILE_UNIT * Math.min(1, 1.45 * amount * (1 - q2));
+                const v = NEUTRAL - PILE_UNIT * Math.min(1, 1.15 * amount * (1 - q2));
                 if (v < old) { D[o] = v; touched = true; }
               }
             }
