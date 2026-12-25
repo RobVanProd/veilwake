@@ -81,7 +81,7 @@ export class CarveVolume {
     this.now = 0;
     this.phase = 0;
     this.revision = 0;
-    this.billowUntil = -Infinity;
+    this.puffs = [];                       // new cloud, until it has settled
     this.texture = null;
   }
 
@@ -260,18 +260,30 @@ export class CarveVolume {
           }
           if (touched) { this._touch(id); wrote = true; }
         }
-    if (wrote) { this.revision++; this.billowUntil = this.now + CARVE.SETTLE + 1; }
+    if (wrote) { this.revision++; this.puffs.push({ x: c.x, y: c.y, z: c.z, r: radius, until: this.now + CARVE.SETTLE + 1 }); }
     return wrote;
   }
 
   /** Whether there may be cloud here that the weather knows nothing about. */
-  get billowing() { return this.live.length > 0 && this.now < this.billowUntil; }
+  get billowing() { return this.puffs.length > 0 && this.live.length > 0; }
+
+  /** The box all of it is in, mass space, so that a ray nowhere near pays nothing. */
+  billowBox(centre, half) {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of this.puffs) {
+      const q = [p.x, p.y, p.z];
+      for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], q[i] - p.r); hi[i] = Math.max(hi[i], q[i] + p.r); }
+    }
+    centre.set((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+    half.set((hi[0] - lo[0]) / 2, (hi[1] - lo[1]) / 2, (hi[2] - lo[2]) / 2).addScalar(CELL);
+  }
 
   // --- closing -------------------------------------------------------------
 
   /** Advance the clock and heal one phase of the live bricks. */
   step(t) {
     this.now = t;
+    while (this.puffs.length && this.puffs[0].until < t) this.puffs.shift();
     this.phase = (this.phase + 1) % HEAL_PHASES;
     for (let k = this.live.length - 1; k >= 0; k--) {
       const b = this.live[k];
@@ -308,7 +320,7 @@ export class CarveVolume {
   }
 
   reset() {
-    this.billowUntil = -Infinity;
+    this.puffs.length = 0;
     for (let k = this.live.length - 1; k >= 0; k--) this._clearBrick(this.live[k], k);
     this.revision++;
   }

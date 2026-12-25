@@ -532,6 +532,8 @@ export class CloudSystem {
       uCarvePeriodInv: { value: new THREE.Vector3(1 / CARVE.PX, 1 / CARVE.PY, 1 / CARVE.PZ) },
       uCarveOn: { value: 0 },
       uBillowOn: { value: 0 },
+      uBillowCentre: { value: new THREE.Vector3() },
+      uBillowHalf: { value: new THREE.Vector3() },
     };
 
     this.marchUniforms = {
@@ -894,6 +896,11 @@ export class CloudSystem {
     u.uCarveCentre.value.set(c.x, c.y, c.z);
     u.uCarveOn.value = this.carve.live.length > 0 ? 1 : 0;
     u.uBillowOn.value = this.carve.billowing ? 1 : 0;
+    if (this.carve.billowing) {
+      const b = u.uBillowCentre.value;
+      this.carve.billowBox(b, u.uBillowHalf.value);
+      b.x -= WIND.shape.x * this.time + this.origin.x; b.y -= WIND.shape.y * this.time + this.origin.y; b.z -= WIND.shape.z * this.time + this.origin.z;
+    }
   }
 
   _writeCameraUniforms(camera, renderer) {
