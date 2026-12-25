@@ -54,6 +54,18 @@ class View {
   }
 }
 
+/**
+ * The edge of the forward pane for the glass shader, from its starboard corners
+ * in the pilot's tangent plane, top to bottom. Symmetrical, so four half planes.
+ */
+export function rimOf(corners) {
+  const e = [[[0, corners[0][1]], corners[0]], ...corners.slice(1).map((c, i) => [corners[i], c])];
+  return e.map(([a, b]) => {
+    const x = b[0] - a[0], y = b[1] - a[1], l = Math.hypot(x, y) || 1;
+    return new THREE.Vector3(y / l, -x / l, (x * a[1] - y * a[0]) / l);
+  });
+}
+
 export class FramePipeline {
   /** @param {import('./clouds.js').CloudSystem} clouds */
   constructor(clouds) {
@@ -122,6 +134,7 @@ export class FramePipeline {
       uShipFromWorld: this.env.uEnvFromWorld, uEyeShip: { value: new THREE.Vector3() },
       uGlass: { value: new THREE.Vector4() }, uCrack: { value: this.cracks },
       uGlassLight: { value: this.glass.light }, uAspect: { value: 1.78 },
+      uRim: { value: rimOf([[0.811, 0.587], [1.035, 0.203], [1.035, -0.128], [0.891, -0.347]]) },
     });
     this.downMat = pass(DOWN_FRAG, { uSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uFirst: { value: 0 } });
     this.upMat = pass(UP_FRAG, { uSrc: { value: null }, uPrev: { value: null }, uTexel: { value: new THREE.Vector2() }, uMix: { value: 0.6 } });
